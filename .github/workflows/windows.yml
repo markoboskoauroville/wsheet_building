@@ -1,0 +1,135 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          N="$(grep '^appVersion=' android/gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
+          echo "n=$N" >> "$GITHUB_OUTPUT"
+          echo "APP_N=$N" >> "$GITHUB_ENV"
+
+      - name: Pages
+        shell: bash
+        env:
+          SITE: ${{ vars.SITE_URL }}
+        run: |
+          test -n "$SITE" || { echo "::error::the repository variable SITE_URL is not set"; exit 1; }
+          mkdir -p windows/web/app
+          for f in index.html engine.js render.js xmcd.js file.js pre.js examples.js ui.js look.js share.js api.js post.js demo.js web.css sheet.css; do
+            curl -fsSL --retry 3 "$SITE/app/$f" -o "windows/web/app/$f"
+          done
+          curl -fsSL --retry 3 "$SITE/favicon.svg" -o windows/web/favicon.svg
+          grep -q 'id="playbtn"' windows/web/app/index.html
+          printf 'namespace WorksheetDesktop { static class Build { public const int Version = %s; public const string Repo = "%s"; public const string Site = "%s"; public const string Setup = "worksheet-windows-setup.exe"; } }\n' "$APP_N" "$GITHUB_REPOSITORY" "$SITE" > windows/Build.g.cs
+
+      - name: Icon
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object System.Drawing.Bitmap 256, 256
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+          $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+          $g.Clear([System.Drawing.Color]::FromArgb(255, 20, 16, 12))
+          $gold = [System.Drawing.Color]::FromArgb(255, 243, 201, 122)
+          $pen = New-Object System.Drawing.Pen $gold, 16
+          $g.DrawArc($pen, 48, 40, 160, 160, 180, 180)
+          $g.DrawLine($pen, 48, 120, 48, 220)
+          $g.DrawLine($pen, 208, 120, 208, 220)
+          $font = New-Object System.Drawing.Font "Segoe UI", 78, ([System.Drawing.FontStyle]::Bold)
+          $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 242, 236, 228))
+          $sf = New-Object System.Drawing.StringFormat
+          $sf.Alignment = [System.Drawing.StringAlignment]::Center
+          $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+          $rect = New-Object System.Drawing.RectangleF 0, 70, 256, 160
+          $g.DrawString([string][char]0x03C3, $font, $brush, $rect, $sf)
+          $g.Dispose()
+          $ms = New-Object System.IO.MemoryStream
+          $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+          [byte[]]$png = $ms.ToArray()
+          $fs = [System.IO.File]::Create("$PWD\windows\app.ico")
+          $bw = New-Object System.IO.BinaryWriter $fs
+          $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]1)
+          $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0)
+          $bw.Write([uint16]1); $bw.Write([uint16]32)
+          $bw.Write([uint32]$png.Length); $bw.Write([uint32]22)
+          $bw.Write($png, 0, $png.Length)
+          $bw.Close()
+
+      - name: Build
+        shell: bash
+        run: |
+          dotnet build windows/Worksheet.csproj -c Release -p:AppN="$APP_N" -o windows/publish
+          cp -r windows/web windows/publish/web
+          ls -la windows/publish
+
+      - name: Start test
+        shell: bash
+        run: |
+          OUT="$(cygpath -w "$RUNNER_TEMP")\\smoke.txt"
+          ./windows/publish/Worksheet.exe --smoke "$OUT" &
+          PID=$!
+          for i in $(seq 1 90); do [ -f "$RUNNER_TEMP/smoke.txt" ] && break; sleep 1; done
+          sleep 2; kill $PID 2>/dev/null || true
+          cat "$RUNNER_TEMP/smoke.txt"; echo
+          grep -q '42' "$RUNNER_TEMP/smoke.txt"
+          grep -q '"play":true' "$RUNNER_TEMP/smoke.txt"
+
+      - name: Installer
+        shell: powershell
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "windows\setup.iss"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Item windows\out\worksheet-windows-setup.exe | Format-List Name, Length
+
+      - name: Install test
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath "windows\out\worksheet-windows-setup.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "setup exit $($p.ExitCode)"; exit 1 }
+          $exe = "$env:LOCALAPPDATA\Programs\Worksheet\Worksheet.exe"
+          if (-not (Test-Path $exe)) { Write-Error "not installed"; exit 1 }
+          $out = "$env:RUNNER_TEMP\installed.txt"
+          $q = Start-Process -FilePath $exe -ArgumentList "--smoke", $out -PassThru
+          $q.WaitForExit(90000) | Out-Null
+          Get-Content $out
+          if (-not (Select-String -Path $out -Pattern "42" -Quiet)) { exit 1 }
+          $cmd = (Get-ItemProperty "HKCU:\Software\Classes\Worksheet.Sheet\shell\open\command").'(default)'
+          Write-Host "association: $cmd"
+          if (-not $cmd) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: windows/out/worksheet-windows-setup.exe
+          retention-days: 7
+
+      - name: Release v${{ steps.v.outputs.n }}
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 60); do gh release view "v$APP_N" >/dev/null 2>&1 && break; sleep 30; done
+          gh release view "v$APP_N" >/dev/null
+          gh release upload "v$APP_N" windows/out/worksheet-windows-setup.exe --clobber

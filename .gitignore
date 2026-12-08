@@ -2,4 +2,8 @@ android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
-
+windows/web/
+windows/publish/
+windows/out/
+windows/bin/
+windows/obj/
