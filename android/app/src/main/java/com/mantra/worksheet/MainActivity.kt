@@ -1,0 +1,159 @@
+package com.mantra.worksheet
+
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.ViewGroup
+import android.webkit.*
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+
+class MainActivity : ComponentActivity() {
+    private lateinit var web: WebView
+    private lateinit var root: FrameLayout
+    private var chooser: ValueCallback<Array<Uri>>? = null
+    private var host: String = Uri.parse(BuildConfig.SITE_URL).host ?: ""
+    private var start: String = BuildConfig.SITE_URL + "/sheet/"
+    private var cleartext = false
+    private var failed = false
+
+    private val pick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        chooser?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        chooser = null
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val gate = java.io.File(filesDir, "debug.json")
+        if (gate.isFile) runCatching {
+            val j = org.json.JSONObject(gate.readText())
+            val u = j.optString("url")
+            if (u.startsWith("https://") || u.startsWith("http://10.0.2.2") || u.startsWith("http://localhost")) {
+                start = u; host = Uri.parse(u).host ?: host; cleartext = u.startsWith("http://")
+            }
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+        root = FrameLayout(this)
+        web = WebView(this)
+        root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, ins ->
+            val b = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(b.left, b.top, b.right, b.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        val s = web.settings
+        s.javaScriptEnabled = true
+        s.domStorageEnabled = true
+        s.allowFileAccess = false
+        s.allowContentAccess = false
+        s.mediaPlaybackRequiresUserGesture = true
+        s.setSupportZoom(true); s.builtInZoomControls = true; s.displayZoomControls = false
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.addJavascriptInterface(Saver(), "AndroidSaver")
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                val u = r.url
+                if (u.scheme == "blob" || u.scheme == "about" || u.scheme == "data") return false
+                if ((u.scheme == "https" || (cleartext && u.scheme == "http")) && u.host == host) return false
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, u)) }
+                return true
+            }
+            override fun onPageStarted(v: WebView, url: String, f: Bitmap?) { failed = false }
+            override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
+                if (r.isForMainFrame) showOffline(r.url.toString())
+            }
+            override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, e: WebResourceResponse) {
+                if (r.isForMainFrame && e.statusCode >= 500) showOffline(r.url.toString())
+            }
+            override fun onPageFinished(v: WebView, url: String) { CookieManager.getInstance().flush() }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(w: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+                chooser?.onReceiveValue(null); chooser = cb
+                return try { pick.launch(p.createIntent()); true } catch (e: Exception) { chooser = null; false }
+            }
+        }
+        web.setDownloadListener { url, _, cd, mime, _ ->
+            val name = URLUtil.guessFileName(url, cd, mime)
+            if (url.startsWith("blob:")) {
+                val js = "(function(){fetch('" + url + "').then(function(r){return r.blob()}).then(function(b){var f=new FileReader();" +
+                    "f.onloadend=function(){AndroidSaver.save(" + org.json.JSONObject.quote(name) + ",b.type||" + org.json.JSONObject.quote(mime ?: "application/octet-stream") +
+                    ",f.result.split(',')[1])};f.readAsDataURL(b)})})()"
+                web.evaluateJavascript(js, null)
+            } else {
+                val dm = getSystemService(DownloadManager::class.java)
+                val rq = DownloadManager.Request(Uri.parse(url))
+                rq.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+                rq.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                rq.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                dm.enqueue(rq)
+                Toast.makeText(this, "Downloading $name to Downloads", Toast.LENGTH_SHORT).show()
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (web.canGoBack() && !failed) web.goBack() else if (failed && web.canGoBack()) { failed = false; web.goBack() } else finish()
+            }
+        })
+        if (savedInstanceState != null) web.restoreState(savedInstanceState) else load()
+        AppUpdater.checkAtStart(this)
+    }
+
+    private fun load() {
+        if (host.isEmpty() && start.isEmpty()) { showOffline(""); return }
+        web.loadUrl(start)
+    }
+
+    private fun online(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        return cm.getNetworkCapabilities(cm.activeNetwork) != null
+    }
+
+    private fun showOffline(url: String) {
+        failed = true
+        val msg = if (online()) "The worksheet could not be reached right now. Please try again in a moment."
+                  else "There is no internet connection. The worksheet needs the internet. Connect to Wi-Fi or mobile data and try again."
+        val html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>" +
+            "<body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:40px 24px;text-align:center'>" +
+            "<h2>Worksheet</h2><p style='font-size:18px;line-height:1.5'>$msg</p>" +
+            "<p><a href='$start' style='display:inline-block;background:#e11d48;color:#fff;text-decoration:none;padding:14px 32px;border-radius:8px;font-size:18px'>Try again</a></p></body></html>"
+        web.loadDataWithBaseURL(start, html, "text/html", "utf-8", null)
+    }
+
+    override fun onResume() { super.onResume(); web.onResume(); AppUpdater.resume(this) }
+    override fun onPause() { CookieManager.getInstance().flush(); web.onPause(); super.onPause() }
+    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); web.saveState(o) }
+    override fun onDestroy() { root.removeAllViews(); web.destroy(); super.onDestroy() }
+
+    inner class Saver {
+        @JavascriptInterface
+        fun save(name: String, mime: String, b64: String) {
+            val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "sheet.wsheet" }
+            val ok = runCatching {
+                val v = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val u = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
+                contentResolver.openOutputStream(u)!!.use { it.write(Base64.decode(b64, Base64.DEFAULT)) }
+            }.isSuccess
+            runOnUiThread { Toast.makeText(this@MainActivity, if (ok) "Saved to Downloads: $safe" else "Could not save the file", Toast.LENGTH_LONG).show() }
+        }
+    }
+}
