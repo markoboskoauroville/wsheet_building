@@ -136,10 +136,9 @@ class MainActivity : ComponentActivity() {
         setContent { App(engine) }
         if (!debuggable()) AppUpdater.checkAtStart(this)
     }
-    override fun onResume() { super.onResume(); Incoming.take(this) }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); Incoming.take(this) }
     private fun debuggable() = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    override fun onResume() { super.onResume(); if (!debuggable()) AppUpdater.resume(this) }
+    override fun onResume() { super.onResume(); Incoming.take(this); if (!debuggable()) AppUpdater.resume(this) }
 }
 
 object Incoming {
