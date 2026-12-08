@@ -104,7 +104,8 @@ class MainActivity : ComponentActivity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(w: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
                 chooser?.onReceiveValue(null); chooser = cb
-                return try { pick.launch(p.createIntent()); true } catch (e: Exception) { chooser = null; false }
+                val it = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                return try { pick.launch(it); true } catch (e: Exception) { chooser = null; false }
             }
         }
         web.setDownloadListener { url, _, cd, mime, _ ->
