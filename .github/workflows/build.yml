@@ -42,8 +42,6 @@ jobs:
 
       - name: Build
         working-directory: android
-        env:
-          SITE_URL: ${{ secrets.SITE_URL }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease assembleDebug
@@ -53,7 +51,26 @@ jobs:
           name: debug-variant
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
-
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Screens on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          script: python3 android/tools/ci_ui_test.py android/app/build/outputs/apk/debug/app-debug.apk shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          retention-days: 7
       - name: Release v${{ steps.v.outputs.n }}
         if: github.ref == 'refs/heads/main'
         env:
