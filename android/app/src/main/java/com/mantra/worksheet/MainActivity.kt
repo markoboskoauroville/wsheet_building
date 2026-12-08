@@ -238,7 +238,7 @@ fun Home(engine: Engine, onOpen: (String) -> Unit) {
                 }
             }
         }
-        if (entries.isNotEmpty()) ExtendedFloatingActionButton(onClick = { create(Doc("Worksheet")) }, modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.navigationBars).padding(20.dp),
+        if (entries.isNotEmpty()) ExtendedFloatingActionButton(onClick = { create(Doc("Worksheet")) }, modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.navigationBars).padding(20.dp).semantics { contentDescription = "New worksheet" },
             icon = { Icon(Icons.Filled.Add, null) }, text = { Text("New worksheet") })
     }
     if (examples) AlertDialog(onDismissRequest = { examples = false }, confirmButton = { TextButton({ examples = false }) { Text("Close") } }, title = { Text("Examples") }, text = {
