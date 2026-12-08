@@ -20,6 +20,34 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/x-wsheet" />
+                <data android:mimeType="application/x-mathcad-xmcd" />
+            </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.wsheet" />
+                <data android:pathPattern=".*\\..*\\.wsheet" />
+                <data android:pathPattern=".*\\..*\\..*\\.wsheet" />
+                <data android:pathPattern=".*\\.xmcd" />
+                <data android:pathPattern=".*\\..*\\.xmcd" />
+                <data android:pathPattern=".*\\..*\\..*\\.xmcd" />
+            </intent-filter>
         </activity>
         <provider
             android:name="androidx.core.content.FileProvider"

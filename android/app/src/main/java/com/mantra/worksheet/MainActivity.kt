@@ -3,6 +3,7 @@
 package com.mantra.worksheet
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -132,10 +133,15 @@ class MainActivity : ComponentActivity() {
         val engine = Engine(this)
         setContent { App(engine) }
         if (!debuggable()) AppUpdater.checkAtStart(this)
+        if (savedInstanceState == null) incoming(intent)
     }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); incoming(intent) }
+    private fun incoming(i: Intent?) { if (i?.action == Intent.ACTION_VIEW && i.data != null) Incoming.uri.value = i.data }
     private fun debuggable() = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
     override fun onResume() { super.onResume(); if (!debuggable()) AppUpdater.resume(this) }
 }
+
+object Incoming { val uri = mutableStateOf<Uri?>(null) }
 
 @Composable
 fun App(engine: Engine) {
@@ -149,6 +155,7 @@ fun App(engine: Engine) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             var open by remember { mutableStateOf<String?>(null) }
             var session by remember { mutableIntStateOf(0) }
+            if (Incoming.uri.value != null && (open != null || settings)) { open = null; settings = false }
             val name = open
             if (settings) Settings(theme, { theme = it; prefs.edit().putString("theme", it).apply() }) { settings = false }
             else if (name == null) Home(engine, { settings = true }) { open = it; session++ }
@@ -187,8 +194,8 @@ fun Home(engine: Engine, onSettings: () -> Unit, onOpen: (String) -> Unit) {
     var remove by remember { mutableStateOf<String?>(null) }
     val newDec = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).getInt("decimals", 3) }
     fun create(doc: Doc) { val d = doc.copy(title = Store.unique(ctx, doc.title), dec = newDec); Store.save(ctx, d); onOpen(d.title) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
+    fun load(uri: Uri) {
+        scope.launch {
             try {
                 val (name, text) = withContext(Dispatchers.IO) { readPicked(ctx, uri) }
                 val o = JSONObject(engine.call("wsImport", text))
@@ -202,6 +209,9 @@ fun Home(engine: Engine, onSettings: () -> Unit, onOpen: (String) -> Unit) {
             } catch (e: Exception) { message = e.message ?: "The file could not be opened." }
         }
     }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) load(uri) }
+    val asked = Incoming.uri.value
+    LaunchedEffect(asked) { if (asked != null) { Incoming.uri.value = null; load(asked) } }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(title = { Text("Worksheet", fontWeight = FontWeight.SemiBold) }, actions = {

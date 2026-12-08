@@ -95,6 +95,10 @@ try:
     if a: adb("shell", "input", "tap", str(a[0]["c"][0]), str(a[0]["c"][1])); time.sleep(2)
     check("gives 13", "the typed sheet was kept on the phone", 40); shot("reopened")
     adb("shell", "cmd", "uimode", "night", "yes"); time.sleep(3); shot("dark"); adb("shell", "cmd", "uimode", "night", "no")
+    # a worksheet file handed over by another app (informational: the emulator may refuse the shell's grant)
+    adb("shell", "sh", "-c", "mkdir -p /sdcard/Download; echo '{\"format\":\"worksheet\",\"version\":1,\"title\":\"Handed\",\"settings\":{\"decimals\":3},\"regions\":[{\"type\":\"math\",\"x\":40,\"y\":40,\"src\":\"6*7 =\"}]}' > /sdcard/Download/handed.wsheet")
+    print(adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", "application/json", "--grant-read-uri-permission", "-d", "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fhanded.wsheet", "-n", PKG + "/com.mantra.worksheet.MainActivity").strip(), flush=True)
+    time.sleep(4); print(("PASS  " if wait("gives 42", 15, exact=False) else "INFO  not shown: ") + "a .wsheet file opened from another app", flush=True); shot("handed")
 except Exception as e:
     fails.append("the test script stopped: " + repr(e))
 log = adb("logcat", "-d", "-t", "5000")
