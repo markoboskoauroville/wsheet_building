@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,84 +48,87 @@ import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
 private class PNode(val id: Int, val kind: String, val title: String, val line: Int, val ins: List<Pair<String, Boolean>>, val outs: List<Pair<String, String>>, val err: String?) {
-    var col = 0; var x = 0f; var y = 0f
+    var y = 0f
     val h: Float get() = HEAD + ROW * (ins.size + outs.size) + PAD
+    fun inY(name: String?): Float { val i = ins.indexOfFirst { it.first == name }; return y + if (i >= 0) HEAD + ROW * i + ROW / 2 else HEAD / 2 }
+    fun outY(name: String): Float { val i = outs.indexOfFirst { it.first == name }.coerceAtLeast(0); return y + HEAD + ROW * (ins.size + i) + ROW / 2 }
 }
-private class PWire(val a: Int, val o: String, val b: Int, val i: String?)
-private const val W = 210f
-private const val HEAD = 40f
-private const val ROW = 24f
+private class Trunk(val from: Int, val y1: Float, val ends: List<Float>, val toShow: Boolean) { var lane = 0; val y2: Float get() = ends.max() }
+private class Laid(val nodes: List<PNode>, val trunks: List<Trunk>, val lanes: Int, val height: Float)
+private const val HEAD = 42f
+private const val ROW = 26f
 private const val PAD = 10f
-private const val GAPX = 64f
-private const val GAPY = 18f
+private const val GAP = 16f
+private const val LANE = 10f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onModule: (String) -> Unit) {
     BackHandler { onClose() }
     val s = MaterialTheme.colorScheme
-    val (nodes, wires, size) = remember(json) {
-        val ns = ArrayList<PNode>(); val ws = ArrayList<PWire>()
+    val laid = remember(json) {
+        val all = ArrayList<PNode>(); val ws = ArrayList<Array<Any?>>()
         val na = json.optJSONArray("nodes"); val wa = json.optJSONArray("wires")
         if (na != null) for (k in 0 until na.length()) {
             val n = na.getJSONObject(k)
             val ins = ArrayList<Pair<String, Boolean>>(); val outs = ArrayList<Pair<String, String>>()
-            n.optJSONArray("ins")?.let { a -> for (j in 0 until a.length()) { val p = a.getJSONObject(j); ins.add(p.optString("n") to p.optBoolean("set", true)) } }
-            n.optJSONArray("outs")?.let { a -> for (j in 0 until a.length()) { val p = a.getJSONObject(j); outs.add(p.optString("n") to p.optString("v", "")) } }
-            ns.add(PNode(n.optInt("id", k), n.optString("kind", "data"), n.optString("title", ""), n.optInt("line", 0), ins, outs, if (n.isNull("err")) null else n.optString("err")))
+            n.optJSONArray("ins")?.let { a -> for (j in 0 until a.length()) { val q = a.getJSONObject(j); ins.add(q.optString("n") to q.optBoolean("set", true)) } }
+            n.optJSONArray("outs")?.let { a -> for (j in 0 until a.length()) { val q = a.getJSONObject(j); outs.add(q.optString("n") to q.optString("v", "")) } }
+            all.add(PNode(n.optInt("id", k), n.optString("kind", "data"), n.optString("title", ""), n.optInt("line", 0), ins, outs, if (n.isNull("err")) null else n.optString("err")))
         }
-        if (wa != null) for (k in 0 until wa.length()) { val w = wa.getJSONObject(k); ws.add(PWire(w.optInt("a"), w.optString("o"), w.optInt("b"), if (w.isNull("i")) null else w.optString("i"))) }
-        val shown = ns.filter { n -> n.kind == "module" || ws.any { it.a == n.id || it.b == n.id } || n.outs.isNotEmpty() }
-        val byId = shown.associateBy { it.id }
-        val live = ws.filter { byId.containsKey(it.a) && byId.containsKey(it.b) }
-        repeat(shown.size) { live.forEach { w -> val a = byId[w.a]!!; val b = byId[w.b]!!; if (w.a < w.b && b.col < a.col + 1) b.col = a.col + 1 } }
-        val height = HashMap<Int, Float>(); var maxX = 0f; var maxY = 0f
-        shown.forEach { n -> val y0 = height[n.col] ?: 16f; n.x = 16f + n.col * (W + GAPX); n.y = y0; height[n.col] = y0 + n.h + GAPY; maxX = maxOf(maxX, n.x + W); maxY = maxOf(maxY, n.y + n.h) }
-        Triple(shown, live, Offset(maxX + 24f, maxY + 32f))
+        if (wa != null) for (k in 0 until wa.length()) { val w = wa.getJSONObject(k); ws.add(arrayOf(w.optInt("a"), w.optString("o"), w.optInt("b"), if (w.isNull("i")) null else w.optString("i"))) }
+        val nodes = all.filter { n -> n.kind == "module" || n.outs.isNotEmpty() || ws.any { it[0] == n.id || it[2] == n.id } }
+        var y = 12f
+        nodes.forEach { it.y = y; y += it.h + GAP }
+        val byId = nodes.associateBy { it.id }
+        val trunks = ws.filter { byId.containsKey(it[0] as Int) && byId.containsKey(it[2] as Int) }.groupBy { (it[0] as Int) to (it[1] as String) }.map { (k, l) ->
+            Trunk(k.first, byId[k.first]!!.outY(k.second), l.map { byId[it[2] as Int]!!.inY(it[3] as String?) }, l.all { byId[it[2] as Int]!!.kind == "show" }) }.sortedBy { it.y1 }
+        val busy = ArrayList<Float>()                       // per lane: where its last line ends
+        trunks.forEach { t -> var l = busy.indexOfFirst { it < t.y1 - 6f }; if (l < 0) { l = busy.size; busy.add(0f) }; busy[l] = t.y2; t.lane = l }
+        Laid(nodes, trunks, busy.size, y)
     }
-    val byId = remember(nodes) { nodes.associateBy { it.id } }
     val wide = LocalConfiguration.current.screenWidthDp.toFloat()
-    var fit by remember { mutableStateOf(true) }
-    val k = if (fit) (wide / size.x).coerceIn(0.5f, 1f) else 1f          // the whole patch across the screen, as far as it stays readable
+    val gutter = 14f + laid.lanes * LANE
+    val boxW = (wide - gutter - 12f).coerceAtLeast(180f)
+    val palette = listOf(s.primary, s.tertiary, s.secondary, s.error.copy(alpha = 0.75f), s.inversePrimary, s.outline)
     Column(Modifier.fillMaxSize()) {
         TopAppBar(navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            title = { Column { Text("Patch", fontWeight = FontWeight.SemiBold); Text(title, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-            actions = { if (wide / size.x < 1f) TextButton({ fit = !fit }) { Text(if (fit) "Larger" else "Fit") } })
-        if (nodes.none { it.kind == "module" }) Text("This sheet includes no module yet. A line such as  include \"Ring lining\" (p := q) -> N  runs another worksheet with your values and brings its results here; each such line becomes a box.",
+            title = { Column { Text("Patch", fontWeight = FontWeight.SemiBold); Text(title, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) } })
+        if (laid.nodes.none { it.kind == "module" }) Text("This sheet includes no module yet. A line such as  include \"Ring lining\" (p := q) -> N  runs another worksheet with your values and brings its results here; each such line becomes a box.",
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = s.onSurfaceVariant)
-        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
-            Box(Modifier.size((size.x * k).dp, (size.y * k).dp)) {
-                val wire = s.primary; val faint = s.outline
-                Canvas(Modifier.size((size.x * k).dp, (size.y * k).dp)) {
-                    val d = density * k
-                    wires.forEach { w ->
-                        val a = byId[w.a] ?: return@forEach; val b = byId[w.b] ?: return@forEach
-                        val oi = a.outs.indexOfFirst { it.first == w.o }.coerceAtLeast(0)
-                        val ii = b.ins.indexOfFirst { it.first == w.i }
-                        val x1 = (a.x + W) * d; val y1 = (a.y + HEAD + ROW * (a.ins.size + oi) + ROW / 2) * d
-                        val x2 = b.x * d; val y2 = (b.y + (if (ii >= 0) HEAD + ROW * ii + ROW / 2 else HEAD / 2)) * d
-                        val bend = maxOf(40f * d, (x2 - x1) / 2)
-                        val p = Path().apply { moveTo(x1, y1); cubicTo(x1 + bend, y1, x2 - bend, y2, x2, y2) }
-                        drawPath(p, if (b.kind == "show") faint else wire, style = Stroke(width = 2f * d))
-                        drawCircle(wire, 4f * d, Offset(x1, y1)); drawCircle(wire, 4f * d, Offset(x2, y2))
+        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Box(Modifier.fillMaxWidth().height((laid.height + 24f).dp)) {
+                Canvas(Modifier.fillMaxWidth().height((laid.height + 24f).dp)) {
+                    val d = density; val r = 7f * d; val x0 = gutter * d
+                    laid.trunks.forEach { t ->
+                        val c = if (t.toShow) s.outline else palette[t.from % palette.size]
+                        val xl = (gutter - 9f - t.lane * LANE) * d; val y1 = t.y1 * d; val yEnd = t.y2 * d
+                        val p = Path().apply {
+                            moveTo(x0, y1); lineTo(xl + r, y1); quadraticBezierTo(xl, y1, xl, y1 + r); lineTo(xl, yEnd - r); quadraticBezierTo(xl, yEnd, xl + r, yEnd); lineTo(x0, yEnd)
+                            t.ends.forEach { e -> val y = e * d; if (y < yEnd - 1f) { moveTo(xl, y - r); quadraticBezierTo(xl, y, xl + r, y); lineTo(x0, y) } }
+                        }
+                        drawPath(p, c, style = Stroke(width = 2.2f * d))
+                        drawCircle(c, 4.5f * d, Offset(x0, y1))
+                        t.ends.forEach { e -> val y = e * d; val a = Path().apply { moveTo(x0 + 1f * d, y); lineTo(x0 - 6f * d, y - 5f * d); lineTo(x0 - 6f * d, y + 5f * d); close() }; drawPath(a, c) }
                     }
                 }
-                nodes.forEach { n ->
+                laid.nodes.forEach { n ->
                     val module = n.kind == "module"
-                    Surface(Modifier.offset((n.x * k).dp, (n.y * k).dp).size((W * k).dp, (n.h * k).dp).semantics { contentDescription = "Box " + n.title }.let { if (module) it.clickable { onModule(n.title) } else it },
+                    Surface(Modifier.offset(gutter.dp, n.y.dp).size(boxW.dp, n.h.dp).semantics { contentDescription = "Box " + n.title }.let { if (module) it.clickable { onModule(n.title) } else it },
                         shape = RoundedCornerShape(12.dp), tonalElevation = if (module) 3.dp else 0.dp,
                         color = if (module) s.primaryContainer else if (n.kind == "show") s.tertiaryContainer.copy(alpha = 0.55f) else s.surfaceVariant,
                         border = BorderStroke(if (n.err != null) 2.dp else 1.dp, if (n.err != null) s.error else if (module) s.primary else s.outlineVariant)) {
                         Column {
-                            Row(Modifier.fillMaxWidth().height((HEAD * k).dp).padding(horizontal = (10 * k).dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(n.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = (14 * k).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (module) s.onPrimaryContainer else s.onSurface)
-                                Text(if (module) "module" else if (n.kind == "show") "shown" else "data", fontSize = (10 * k).sp, color = s.onSurfaceVariant)
+                            Row(Modifier.fillMaxWidth().height(HEAD.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(n.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (module) s.onPrimaryContainer else s.onSurface)
+                                Text(if (module) "module  ›" else if (n.kind == "show") "shown" else "data", fontSize = 11.sp, color = s.onSurfaceVariant)
                             }
-                            n.ins.forEach { (name, set) -> Row(Modifier.fillMaxWidth().height((ROW * k).dp).padding(horizontal = (10 * k).dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("▸ " + pretty(name) + if (set) "" else "  (its own value)", fontSize = (12 * k).sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (set) s.onSurface else s.onSurfaceVariant) } }
-                            n.outs.forEach { (name, v) -> Row(Modifier.fillMaxWidth().height((ROW * k).dp).padding(horizontal = (10 * k).dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(pretty(name) + (if (v.isNotEmpty()) " = $v" else "") + " ▸", Modifier.fillMaxWidth(), fontSize = (12 * k).sp, fontFamily = FontFamily.Serif, fontWeight = if (v.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End) } }
+                            n.ins.forEach { (name, set) -> Row(Modifier.fillMaxWidth().height(ROW.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("in", Modifier.width(30.dp), fontSize = 10.sp, color = s.onSurfaceVariant)
+                                Text(pretty(name) + if (set) "" else "   (its own value)", fontSize = 13.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (set) s.onSurface else s.onSurfaceVariant) } }
+                            n.outs.forEach { (name, v) -> Row(Modifier.fillMaxWidth().height(ROW.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("out", Modifier.width(30.dp), fontSize = 10.sp, color = s.onSurfaceVariant)
+                                Text(pretty(name) + (if (v.isNotEmpty()) " = $v" else ""), fontSize = 13.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
                         }
                     }
                 }

@@ -156,12 +156,13 @@ fun App(engine: Engine) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             var open by rememberSaveable { mutableStateOf<String?>(null) }
             var session by rememberSaveable { mutableIntStateOf(0) }
-            var trail by rememberSaveable { mutableStateOf<List<String>>(ArrayList()) }          // the sheets a module was opened from
+            var trail by rememberSaveable { mutableStateOf<List<String>>(ArrayList()) }
+            var toPatch by rememberSaveable { mutableStateOf(false) }             // coming back from a module that was opened from the patch          // the sheets a module was opened from
             if (Incoming.uri.value != null && (open != null || settings)) { open = null; settings = false; trail = ArrayList() }
             val name = open
             if (settings) Settings(theme, { theme = it; prefs.edit().putString("theme", it).apply() }) { settings = false }
             else if (name == null) Home(engine, { settings = true }) { open = it; session++ }
-            else key(session) { Editor(engine, name, onBack = { open = trail.lastOrNull(); trail = ArrayList(trail.dropLast(1)); session++ }, onRenamed = { open = it }, onOpen = { trail = ArrayList(trail + name); open = it; session++ }) }
+            else key(session) { Editor(engine, name, startPatch = toPatch, onBack = { toPatch = trail.isNotEmpty(); open = trail.lastOrNull(); trail = ArrayList(trail.dropLast(1)); session++ }, onRenamed = { open = it }, onOpen = { toPatch = false; trail = ArrayList(trail + name); open = it; session++ }) }
         }
     }
 }
@@ -375,7 +376,7 @@ fun RegionRow(n: Int, r: Reg, src: String, res: Res?, selected: Boolean, colors:
 }
 
 @Composable
-fun Editor(engine: Engine, name: String, onBack: () -> Unit, onRenamed: (String) -> Unit, onOpen: (String) -> Unit = {}) {
+fun Editor(engine: Engine, name: String, startPatch: Boolean = false, onBack: () -> Unit, onRenamed: (String) -> Unit, onOpen: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st = remember { EditorState(try { Store.load(ctx, name) } catch (e: Exception) { Doc(name) }) }
@@ -389,6 +390,7 @@ fun Editor(engine: Engine, name: String, onBack: () -> Unit, onRenamed: (String)
     var patch by remember { mutableStateOf<JSONObject?>(null) }
     val live = st.live()
     val dec = st.dec
+    LaunchedEffect(Unit) { if (startPatch) try { val p = engine.patch(st.regs, st.dec); if (!p.has("error")) patch = p } catch (_: Exception) {} }
     patch?.let { p -> PatchView(st.title, p, onClose = { patch = null }) { m -> val found = Store.find(ctx, m); if (found == null) message = "The module \"$m\" is not among your worksheets." else { patch = null; st.commit(); Store.save(ctx, st.doc()); onOpen(found) } }; return }
 
     LaunchedEffect(live, dec) {
