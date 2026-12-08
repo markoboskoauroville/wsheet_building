@@ -41,7 +41,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val gate = java.io.File(filesDir, "debug.json")
-        if (gate.isFile) runCatching {
+        val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (debuggable && gate.isFile) runCatching {
             val j = org.json.JSONObject(gate.readText())
             val u = j.optString("url")
             if (u.startsWith("https://") || u.startsWith("http://10.0.2.2") || u.startsWith("http://localhost")) {
@@ -73,7 +74,12 @@ class MainActivity : ComponentActivity() {
         s.setSupportZoom(true); s.builtInZoomControls = true; s.displayZoomControls = false
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
-        web.addJavascriptInterface(Saver(), "AndroidSaver")
+        val origin = Uri.parse(start).let { (it.scheme ?: "https") + "://" + (it.encodedAuthority ?: "") }
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            androidx.webkit.WebViewCompat.addWebMessageListener(web, "AndroidSaver", setOf(origin)) { _, msg, _, _, _ ->
+                msg.data?.let { d -> runCatching { val j = org.json.JSONObject(d); saveFile(j.getString("name"), j.getString("mime"), j.getString("b64")) } }
+            }
+        }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val u = r.url
@@ -112,8 +118,8 @@ class MainActivity : ComponentActivity() {
             val name = URLUtil.guessFileName(url, cd, mime)
             if (url.startsWith("blob:")) {
                 val js = "(function(){var nm=window.__dl||" + org.json.JSONObject.quote(name) + ";window.__dl=null;fetch('" + url + "').then(function(r){return r.blob()}).then(function(b){var f=new FileReader();" +
-                    "f.onloadend=function(){AndroidSaver.save(nm,b.type||" + org.json.JSONObject.quote(mime ?: "application/octet-stream") +
-                    ",f.result.split(',')[1])};f.readAsDataURL(b)})})()"
+                    "f.onloadend=function(){AndroidSaver.postMessage(JSON.stringify({name:nm,mime:b.type||" + org.json.JSONObject.quote(mime ?: "application/octet-stream") +
+                    ",b64:f.result.split(',')[1]}))};f.readAsDataURL(b)})})()"
                 web.evaluateJavascript(js, null)
             } else {
                 val dm = getSystemService(DownloadManager::class.java)
@@ -131,7 +137,7 @@ class MainActivity : ComponentActivity() {
             }
         })
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else load()
-        AppUpdater.checkAtStart(this)
+        if (!debuggable) AppUpdater.checkAtStart(this)
     }
 
     private fun load() {
@@ -155,24 +161,21 @@ class MainActivity : ComponentActivity() {
         web.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
     }
 
-    override fun onResume() { super.onResume(); web.onResume(); AppUpdater.resume(this) }
+    override fun onResume() { super.onResume(); web.onResume(); if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) AppUpdater.resume(this) }
     override fun onPause() { CookieManager.getInstance().flush(); web.onPause(); super.onPause() }
     override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); web.saveState(o) }
     override fun onDestroy() { root.removeAllViews(); web.destroy(); super.onDestroy() }
 
-    inner class Saver {
-        @JavascriptInterface
-        fun save(name: String, mime: String, b64: String) {
-            val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "sheet.wsheet" }
-            val ok = runCatching {
-                val v = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, if (safe.endsWith(".wsheet")) "application/octet-stream" else mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                val u = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
-                contentResolver.openOutputStream(u)!!.use { it.write(Base64.decode(b64, Base64.DEFAULT)) }
-            }.isSuccess
-            runOnUiThread { Toast.makeText(this@MainActivity, if (ok) "Saved to Downloads: $safe" else "Could not save the file", Toast.LENGTH_LONG).show() }
-        }
+    private fun saveFile(name: String, mime: String, b64: String) {
+        val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "sheet.wsheet" }
+        val ok = runCatching {
+            val v = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, if (safe.endsWith(".wsheet")) "application/octet-stream" else mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val u = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
+            contentResolver.openOutputStream(u)!!.use { it.write(Base64.decode(b64, Base64.DEFAULT)) }
+        }.isSuccess
+        runOnUiThread { Toast.makeText(this, if (ok) "Saved to Downloads: $safe" else "Could not save the file", Toast.LENGTH_LONG).show() }
     }
 }

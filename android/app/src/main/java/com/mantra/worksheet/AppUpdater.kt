@@ -54,7 +54,7 @@ object AppUpdater {
                 .setMessage("$APP went from v$last to v$now. Everything you set is still here.")
                 .setPositiveButton("OK", null).show()
         }
-        p.edit().putLong("lastRun", now).apply()
+        p.edit().putLong("lastRun", now).remove("fail").commit()
         File(a.cacheDir, "update").listFiles()?.forEach {      // the installed version and older: no longer needed
             val n = Regex("v(\\d+)").find(it.name)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             if (n <= now) it.delete()
@@ -120,7 +120,7 @@ object AppUpdater {
         if (a.isFinishing) return
         AlertDialog.Builder(a)
             .setTitle("$APP v$v is ready")
-            .setMessage("You have v$now. Do you want to update?" + (if (notes.isEmpty()) "" else "\n\nWhat is new: $notes") + extra)
+            .setMessage("You have v$now. Do you want to update?" + (if (a.getSharedPreferences("updater", Context.MODE_PRIVATE).getString("fail", null) != null) "\n\nThe last try did not finish. If your phone asks about Play Protect, tap \"More details\", then \"Install anyway\"." else "") + (if (notes.isEmpty()) "" else "\n\nWhat is new: $notes") + extra)
             .setPositiveButton("UPDATE") { _, _ ->
                 if (url == null) install(a, apk)
                 else {
@@ -157,9 +157,15 @@ object AppUpdater {
                         }
                         PackageInstaller.STATUS_SUCCESS -> Log.i(TAG, "installed")
                         else -> {
-                            Log.w(TAG, "install status $st ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
-                            Toast.makeText(c, "Update failed: ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}", Toast.LENGTH_LONG).show()
+                            val m = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $st"
+                            Log.w(TAG, "install status $st $m")
+                            a.getSharedPreferences("updater", Context.MODE_PRIVATE).edit().putString("fail", m).commit()
                             runCatching { c.unregisterReceiver(this) }
+                            a.runOnUiThread {
+                                if (!a.isFinishing) AlertDialog.Builder(a).setTitle("The update did not finish")
+                                    .setMessage("Your phone may have been waiting for a tap, for example Google Play Protect: tap \"More details\", then \"Install anyway\". Do you want to try again? Otherwise it is asked again the next time the app starts.")
+                                    .setPositiveButton("TRY AGAIN") { _, _ -> install(a, apk) }.setNegativeButton("LATER", null).show()
+                            }
                         }
                     }
                 }

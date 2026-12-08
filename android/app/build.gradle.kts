@@ -24,8 +24,15 @@ android {
         buildConfigField("String", "SITE_URL", "\"" + siteUrl + "\"")
     }
 
-    System.getenv("DEBUG_KEYSTORE")?.let { ks ->
+    val ks = System.getenv("RELEASE_KEYSTORE") ?: System.getenv("DEBUG_KEYSTORE")
+    if (ks != null) {
         signingConfigs.getByName("debug") {
+            storeFile = file(ks)
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+        signingConfigs.create("release") {
             storeFile = file(ks)
             storePassword = "android"
             keyAlias = "androiddebugkey"
@@ -34,8 +41,15 @@ android {
     }
 
     buildTypes {
+        release {
+            isMinifyEnabled = false
+            isDebuggable = false
+            if (ks != null) signingConfig = signingConfigs.getByName("release")
+        }
         debug {
             isMinifyEnabled = false
+            applicationIdSuffix = ".debug"
+            resValue("string", "app_name", "Worksheet (debug)")
         }
     }
 
