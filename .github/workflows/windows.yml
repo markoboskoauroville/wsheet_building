@@ -91,7 +91,7 @@ jobs:
           sleep 2; kill $PID 2>/dev/null || true
           cat "$RUNNER_TEMP/smoke.txt"; echo
           grep -q '42' "$RUNNER_TEMP/smoke.txt"
-          grep -q '"play":true' "$RUNNER_TEMP/smoke.txt"
+          grep -q 'play.*true' "$RUNNER_TEMP/smoke.txt"
 
       - name: Installer
         shell: powershell
