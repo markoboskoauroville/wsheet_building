@@ -165,6 +165,26 @@ window.wsPatch = function (text) {
     return JSON.stringify({ nodes: nodes, wires: wires });
   } catch (e) { return JSON.stringify({ error: String(e && e.message ? e.message : e) }); }
 };
+/* wsRewire({src, input, expr}) -> {src}: an include line with one input set to expr, or taken away when expr is null.
+   This is what a cable in the patch does to the sheet. */
+window.wsRewire = function (text) {
+  try {
+    var q = JSON.parse(text), s = String(q.src || ""), m = /^(\s*include\s+["“”][^"“”]+["“”])\s*/.exec(s);
+    if (!m) return JSON.stringify({ error: "This line is not an include line." });
+    var rest = s.slice(m[0].length), args = [], tail = rest;
+    if (rest.charAt(0) === "(") {
+      var d = 0, k = 0, cut = [], start = 1;
+      for (; k < rest.length; k++) { var c = rest.charAt(k); if (c === "(" || c === "[" || c === "{") d++; else if (c === ")" || c === "]" || c === "}") { d--; if (d === 0) break; } else if (c === "," && d === 1) { cut.push(rest.slice(start, k)); start = k + 1; } }
+      if (d !== 0) return JSON.stringify({ error: "The brackets of this include line do not close." });
+      cut.push(rest.slice(start, k)); args = cut.map(function (a) { return a.trim(); }).filter(Boolean); tail = rest.slice(k + 1);
+    }
+    var name = function (a) { var i = a.indexOf(":="); return (i < 0 ? a : a.slice(0, i)).trim(); };
+    var at = -1; args.forEach(function (a, i) { if (name(a) === q.input) at = i; });
+    if (q.expr === null || q.expr === undefined) { if (at >= 0) args.splice(at, 1); }
+    else { var line = q.input + " := " + q.expr; if (at >= 0) args[at] = line; else args.push(line); }
+    return JSON.stringify({ src: m[1] + (args.length ? " (" + args.join(", ") + ")" : "") + (tail.trim() ? " " + tail.trim() : "") });
+  } catch (e) { return JSON.stringify({ error: String(e && e.message ? e.message : e) }); }
+};
 window.wsText = function (text) {
   var doc = JSON.parse(text), rows = E.calcSheet({ regions: doc.regions, dec: doc.dec, modules: doc.modules || {} }), o = [];
   if (doc.title) o.push(doc.title, "");

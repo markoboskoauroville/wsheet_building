@@ -410,7 +410,15 @@ fun Editor(engine: Engine, name: String, startPatch: Boolean = false, onBack: ()
     val live = st.live()
     val dec = st.dec
     LaunchedEffect(Unit) { if (startPatch) try { val p = engine.patch(st.regs, st.dec); if (!p.has("error")) patch = p } catch (_: Exception) {} }
-    patch?.let { p -> PatchView(st.title, p, onClose = { patch = null }) { m -> val found = Store.find(ctx, m); if (found == null) message = "The module \"$m\" is not among your worksheets." else { patch = null; st.commit(); Store.save(ctx, st.doc()); onOpen(found) } }; return }
+    patch?.let { p -> PatchView(st.title, p, onClose = { patch = null }, onWire = { line, input, expr ->
+        scope.launch { try {
+            val r = st.regs.getOrNull(line - 1) ?: return@launch
+            val o = JSONObject(engine.call("wsRewire", JSONObject().put("src", r.src).put("input", input).put("expr", expr ?: JSONObject.NULL).toString()))
+            if (o.has("error")) { message = o.getString("error"); return@launch }
+            st.select(null)
+            st.change(st.regs.map { if (it.id == r.id) it.copy(src = o.getString("src")) else it }); Store.save(ctx, st.doc())
+            val q = engine.patch(st.regs, st.dec); if (q.has("error")) message = q.getString("error") else patch = q
+        } catch (e: Exception) { message = e.message ?: "The cable could not be changed." } } }) { m -> val found = Store.find(ctx, m); if (found == null) message = "The module \"$m\" is not among your worksheets." else { patch = null; st.commit(); Store.save(ctx, st.doc()); onOpen(found) } }; return }
 
     LaunchedEffect(live, dec) {
         delay(70)
