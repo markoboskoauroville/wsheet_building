@@ -104,7 +104,32 @@ object Store {
         return o
     }
 
-    fun text(doc: Doc): String {
+    private val INCLUDE = Regex("^\\s*include\\s+[\"“”]([^\"“”]+)[\"“”]")
+    fun find(ctx: Context, name: String): String? { val w = name.trim().lowercase(); return list(ctx).firstOrNull { it.name.trim().lowercase() == w }?.name }
+    fun moduleDocs(ctx: Context, regs: List<Reg>): Map<String, Doc> {
+        val out = LinkedHashMap<String, Doc>()
+        fun walk(rs: List<Reg>, depth: Int) {
+            if (depth > 12) return
+            for (r in rs) {
+                if (r.type != "math") continue
+                val m = INCLUDE.find(r.src) ?: continue
+                val name = find(ctx, m.groupValues[1]) ?: continue
+                if (out.containsKey(name)) continue
+                val d = try { load(ctx, name) } catch (e: Exception) { continue }
+                out[name] = d
+                walk(d.regs, depth + 1)
+            }
+        }
+        walk(regs, 0)
+        return out
+    }
+    fun modules(ctx: Context, regs: List<Reg>): JSONObject {
+        val o = JSONObject()
+        moduleDocs(ctx, regs).forEach { (k, d) -> val a = JSONArray(); d.regs.forEach { a.put(regJson(it, true)) }; o.put(k, a) }
+        return o
+    }
+
+    fun text(doc: Doc, ctx: Context? = null): String {
         val now = Instant.now().toString()
         val o = JSONObject().put("format", "worksheet").put("version", 1).put("title", doc.title)
             .put("created", doc.created.ifEmpty { now }).put("modified", now)
@@ -113,13 +138,33 @@ object Store {
         val arr = JSONArray()
         doc.regs.forEach { arr.put(regJson(it, true)) }
         o.put("regions", arr)
+        if (ctx != null) {
+            val mods = moduleDocs(ctx, doc.regs)
+            if (mods.isNotEmpty()) {
+                val mo = JSONObject()
+                mods.forEach { (k, d) -> val a = JSONArray(); d.regs.forEach { a.put(regJson(it, true)) }; mo.put(k, JSONObject().put("settings", JSONObject().put("decimals", d.dec)).put("regions", a)) }
+                o.put("modules", mo)
+            }
+        }
         return o.toString(1) + "\n"
     }
+    fun adopt(ctx: Context, mods: JSONObject?): List<String> {
+        val made = ArrayList<String>()
+        if (mods == null) return made
+        for (k in mods.keys()) {
+            val name = safeName(k)
+            if (name.isEmpty() || find(ctx, name) != null) continue
+            try { save(ctx, parse(mods.getJSONObject(k).toString()).copy(title = name)); made.add(name) } catch (e: Exception) { }
+        }
+        return made
+    }
 
-    fun calcJson(regs: List<Reg>, dec: Int, title: String = ""): String {
+    fun calcJson(regs: List<Reg>, dec: Int, title: String = "", modules: JSONObject? = null): String {
         val arr = JSONArray()
         regs.forEach { arr.put(regJson(it, false)) }
-        return JSONObject().put("dec", dec).put("title", title).put("regions", arr).toString()
+        val o = JSONObject().put("dec", dec).put("title", title).put("regions", arr)
+        if (modules != null && modules.length() > 0) o.put("modules", modules)
+        return o.toString()
     }
 
     fun results(json: String, n: Int): List<Res> {

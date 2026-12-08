@@ -38,7 +38,9 @@ function read(text) {
   if (!old && d.format !== FORMAT) throw new Error("this file is of another kind: " + d.format);
   if (!old && num(d.version, 1) > VERSION) warnings.push("this file was written by a newer worksheet (version " + d.version + "); parts of it may be missing here");
   const dec = old ? num(d.dec, 3) : num(d.settings && d.settings.decimals, 3);
-  return { kind: "wsheet", warnings, doc: { title: String(d.title || ""), created: d.created || null, modified: d.modified || null, dec: Math.min(15, Math.max(0, Math.round(dec))), info: info(d.info), regions: d.regions.map(region) } };
+  const modules = {};                                                                   // the sheets this one includes travel inside its file
+  if (d.modules && typeof d.modules === "object") Object.keys(d.modules).slice(0, 200).forEach((k) => { const m = d.modules[k]; if (m && Array.isArray(m.regions)) modules[String(k)] = { dec: Math.min(15, Math.max(0, Math.round(num(m.settings && m.settings.decimals, 3)))), regions: m.regions.map(region) }; });
+  return { kind: "wsheet", warnings, modules, doc: { title: String(d.title || ""), created: d.created || null, modified: d.modified || null, dec: Math.min(15, Math.max(0, Math.round(dec))), info: info(d.info), regions: d.regions.map(region) } };
 }
 const starts = (b, sig) => sig.every((v, i) => b[i] === v);
 function decode(b) {

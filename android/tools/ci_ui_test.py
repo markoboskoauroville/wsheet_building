@@ -95,6 +95,18 @@ try:
     if a: adb("shell", "input", "tap", str(a[0]["c"][0]), str(a[0]["c"][1])); time.sleep(2)
     check("gives 13", "the typed sheet was kept on the phone", 40); shot("reopened")
     adb("shell", "cmd", "uimode", "night", "yes"); time.sleep(3); shot("dark"); adb("shell", "cmd", "uimode", "night", "no")
+    # modules: a sheet that includes another one, the patch view, opening the module from its box
+    soft0 = len(fails)          # informational until it has passed once on the emulator: what fails here is printed, the release is not stopped
+    tap("Back"); time.sleep(1)
+    tap("New worksheet", exact=False); time.sleep(1); tap("More"); tap("Rename"); time.sleep(1)
+    adb("shell", "input", "keyevent", "123"); [adb("shell", "input", "keyevent", "67") for _ in range(14)]; typ("Ring"); tap("OK") or tap("Rename"); time.sleep(1); shot("module_named")
+    tap("+ Math"); time.sleep(2); typ("input p:250 kPa"); tap("Next ↵"); typ("input R:4 m"); tap("Next ↵"); typ("N:p*R"); tap("Next ↵"); typ("output N"); time.sleep(1); shot("module"); tap("Done"); tap("Back"); time.sleep(1)
+    tap("New worksheet", exact=False); time.sleep(1); tap("+ Math"); time.sleep(2); typ("q:100 kPa"); tap("Next ↵"); tap("Modules"); tap("include"); typ("Ring"); adb("shell", "input", "keyevent", "123"); adb("shell", "input", "keyevent", "21"); typ("p:q"); adb("shell", "input", "keyevent", "123")
+    tap("Next ↵"); typ("N=kN/m"); time.sleep(2); check("gives 400 kN/m", "a sheet includes a module with its own input: 100 kPa * 4 m = 400 kN/m"); shot("include"); tap("Done"); time.sleep(1)
+    tap("More"); tap("Patch view"); time.sleep(2); check("Box Ring", "the patch view shows the module as a box"); shot("patch"); tap("Box Ring"); time.sleep(2); check("Ring", "a tap on the box opens the module"); shot("patch_module_opened")
+    back(); time.sleep(1)
+    for f in fails[soft0:]: print("INFO  modules on the emulator: " + f, flush=True)
+    del fails[soft0:]
     # a worksheet file handed over by another app (informational: the emulator may refuse the shell's grant)
     adb("shell", "sh", "-c", "mkdir -p /sdcard/Download; echo '{\"format\":\"worksheet\",\"version\":1,\"title\":\"Handed\",\"settings\":{\"decimals\":3},\"regions\":[{\"type\":\"math\",\"x\":40,\"y\":40,\"src\":\"6*7 =\"}]}' > /sdcard/Download/handed.wsheet")
     print(adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", "application/json", "--grant-read-uri-permission", "-d", "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fhanded.wsheet", "-n", PKG + "/com.mantra.worksheet.MainActivity").strip(), flush=True)

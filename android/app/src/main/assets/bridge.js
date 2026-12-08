@@ -101,7 +101,15 @@ function unitSrc(ast) { return ast.unit ? ex(ast.unit) : null; }
 function recolor(b, k) { if (!b) return b; if (b.t === "s") { b.k = k; return b; } ["a", "b", "lo", "hi"].forEach(function (f) { if (b[f]) recolor(b[f], k); }); if (b.c) b.c.forEach(function (x) { recolor(x, k); }); if (b.rows) b.rows.forEach(function (r) { r.forEach(function (x) { recolor(x, k); }); }); return b; }
 function region(res, fmt) {
   var a = res.ast; if (!a || a.k === "empty") return null; var c;
-  if (a.k === "def") c = [lhs(a.lhs), L(a.global ? " ≡ " : " := ", "df"), ex(a.rhs)];
+  if (a.k === "output") { c = [kw("output ")]; a.names.forEach(function (n, i) { if (i) c.push(L(",  ")); c.push(name(n, "lh")); var o = (res.outputs || [])[i]; if (o) { c.push(L(" = ", "df")); c.push(value(o.value, fmt, null)); } }); return row(c); }
+  if (a.k === "include") {
+    var rows = [row([kw("include "), L("\"" + ((res.include || {}).module || a.module) + "\"", "st")])];
+    a.ins.forEach(function (p) { rows.push(row([sp(1.2), name(p.n, "lh"), L(" := ", "df"), ex(p.e)])); });
+    ((res.include || {}).outs || (a.outs || []).map(function (o) { return { n: o.to }; })).forEach(function (o) { var r = [sp(1.2), kw("→ "), name(o.n, "lh")]; if (o.value !== undefined) { r.push(L(" = ", "df")); r.push(value(o.value, fmt, null)); } rows.push(row(r)); });
+    return { t: "v", c: rows };
+  }
+  if (a.k === "def" && a.input) c = [kw("input "), lhs(a.lhs), L(" := ", "df"), ex(a.rhs)];
+  else if (a.k === "def") c = [lhs(a.lhs), L(a.global ? " ≡ " : " := ", "df"), ex(a.rhs)];
   else if (a.k === "expr") c = [ex(a.e)];
   else {
     c = [ex(a.e), L(" = ", "df")];
@@ -112,7 +120,7 @@ function region(res, fmt) {
 }
 function calc(doc) {
   var regs = doc.regions || [], dec = doc.dec === undefined ? 3 : doc.dec, fmt = { dec: dec };
-  var out = E.runSheet(regs).results;
+  var out = E.runSheet(regs, { modules: doc.modules || {} }).results;
   return { r: regs.map(function (r, i) {
     var o = {}, res = out[i] || {};
     if (r.type === "math") { if (res.error) o.err = res.error; try { o.box = region(res, fmt); } catch (e) { o.box = null; } o.res = E.resultText(res, r.src, dec); }
@@ -128,8 +136,37 @@ window.wsImport = function (text) {
     throw new Error("this kind of file is not known here. The worksheet opens its own .wsheet files and Mathcad .xmcd files.");
   } catch (e) { return JSON.stringify({ error: String(e && e.message ? e.message : e) }); }
 };
+/* wsPatch(docJson) -> JSON {nodes, wires}: the sheet as boxes with inputs and outputs. A box is a module (an include line),
+   a run of definitions ("data", named by the text line above it), or a run of shown results or a graph ("show").
+   A wire goes from the box that gives a name to every box that uses it. */
+window.wsPatch = function (text) {
+  try {
+    var doc = JSON.parse(text), regs = doc.regions || [], dec = doc.dec === undefined ? 3 : doc.dec, out = E.runSheet(regs, { modules: doc.modules || {} }).results;
+    var nodes = [], wires = [], maker = {}, cur = null, lastText = "";
+    var free = function (ast, bound) { var s = new Set(); try { E.freeNames(ast, new Set(bound || []), s); } catch (e) {} return Array.from(s); };
+    var wire = function (names, node, port) { names.forEach(function (n) { var m = maker[n]; if (!m || m.node === node.id) return; if (!wires.some(function (w) { return w.a === m.node && w.o === n && w.b === node.id && w.i === port; })) wires.push({ a: m.node, o: n, b: node.id, i: port }); if (port === n && !node.ins.some(function (q) { return q.n === n; })) node.ins.push({ n: n }); var src = nodes[m.node]; if (!src.outs.some(function (q) { return q.n === n; })) src.outs.push({ n: n, v: m.v }); }); };
+    var open = function (kind, i) { if (cur && cur.kind === kind) return cur; cur = { id: nodes.length, kind: kind, title: lastText || (kind === "data" ? "Data" : "Results"), line: i + 1, ins: [], outs: [] }; nodes.push(cur); lastText = ""; return cur; };
+    var txt = function (v) { try { return E.valueText(v, dec); } catch (e) { return ""; } };
+    regs.forEach(function (r, i) {
+      var res = out[i] || {}, a = res.ast;
+      if (r.type === "text") { var s = String(r.src || "").split("\n")[0].trim(); if (s) lastText = s.length > 40 ? s.slice(0, 39) + "…" : s; cur = null; return; }
+      if (r.type === "plot") { cur = null; var g = { id: nodes.length, kind: "show", title: lastText || "Graph", line: i + 1, ins: [], outs: [], graph: true }; nodes.push(g); lastText = ""; (r.traces || []).forEach(function (t) { [t.x, t.y].forEach(function (s) { if (s && s.trim()) try { wire(free(E.parseAll(E.tokens(s))), g, null); } catch (e) {} }); }); g.ins = Array.from(new Set(wires.filter(function (w) { return w.b === g.id; }).map(function (w) { return w.o; }))).map(function (n) { return { n: n }; }); wires.forEach(function (w) { if (w.b === g.id) w.i = w.o; }); return; }
+      if (!a || a.k === "empty") return;
+      if (a.k === "include") {
+        cur = null; var inc = res.include || {}, n = { id: nodes.length, kind: "module", title: inc.module || a.module, line: i + 1, ins: [], outs: [], err: res.error || null }; nodes.push(n);
+        (inc.inputs || a.ins.map(function (p) { return p.n; })).forEach(function (q) { n.ins.push({ n: q, set: a.ins.some(function (p) { return p.n === q; }) }); });
+        a.ins.forEach(function (p) { wire(free(p.e), n, p.n); });
+        (inc.outs || []).forEach(function (o) { n.outs.push({ n: o.n, v: txt(o.value) }); maker[o.n] = { node: n.id, v: txt(o.value) }; });
+        lastText = ""; return;
+      }
+      if (a.k === "def") { var d = open("data", i), nm = a.lhs.n, bound = a.lhs.k === "fn" ? a.lhs.params : []; var uses = free(a.rhs, bound).concat(a.lhs.k === "idx" ? [].concat.apply([], a.lhs.i.map(function (x) { return free(x); })) : []); uses.forEach(function (u) { var m = maker[u]; if (m && m.node !== d.id) { wire([u], d, u); } }); var v = ""; try { var gv = E.look(out.globals || null, nm); } catch (e) {} maker[nm] = { node: d.id, v: "" }; return; }
+      if (a.k === "eval" || a.k === "expr" || a.k === "output") { var sh = open("show", i); var names = a.k === "output" ? a.names : free(a.e); names.forEach(function (u) { if (maker[u]) wire([u], sh, u); }); if (a.k === "eval" && !res.error) sh.outs.push({ n: String(r.src).split("\n")[0].replace(/\s*=\s*[^=]*$/, ""), v: E.resultText(res, r.src, dec), shown: true }); return; }
+    });
+    return JSON.stringify({ nodes: nodes, wires: wires });
+  } catch (e) { return JSON.stringify({ error: String(e && e.message ? e.message : e) }); }
+};
 window.wsText = function (text) {
-  var doc = JSON.parse(text), rows = E.calcSheet({ regions: doc.regions, dec: doc.dec }), o = [];
+  var doc = JSON.parse(text), rows = E.calcSheet({ regions: doc.regions, dec: doc.dec, modules: doc.modules || {} }), o = [];
   if (doc.title) o.push(doc.title, "");
   rows.forEach(function (r) { if (r.type === "plot") o.push("[graph: " + r.traces.map(function (t) { return t.y + (t.x ? " against " + t.x : ""); }).join("; ") + "]"); else if (r.type === "text") o.push("", r.src, ""); else o.push(r.src + (r.result ? "   →   " + r.result : "")); });
   return o.join("\n").replace(/\n{3,}/g, "\n\n");

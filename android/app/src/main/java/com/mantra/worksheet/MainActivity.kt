@@ -155,11 +155,12 @@ fun App(engine: Engine) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             var open by remember { mutableStateOf<String?>(null) }
             var session by remember { mutableIntStateOf(0) }
-            if (Incoming.uri.value != null && (open != null || settings)) { open = null; settings = false }
+            var trail by remember { mutableStateOf(listOf<String>()) }          // the sheets a module was opened from
+            if (Incoming.uri.value != null && (open != null || settings)) { open = null; settings = false; trail = emptyList() }
             val name = open
             if (settings) Settings(theme, { theme = it; prefs.edit().putString("theme", it).apply() }) { settings = false }
             else if (name == null) Home(engine, { settings = true }) { open = it; session++ }
-            else key(session) { Editor(engine, name, onBack = { open = null }, onRenamed = { open = it }) }
+            else key(session) { Editor(engine, name, onBack = { open = trail.lastOrNull(); trail = trail.dropLast(1); session++ }, onRenamed = { open = it }, onOpen = { trail = trail + name; open = it; session++ }) }
         }
     }
 }
@@ -201,7 +202,8 @@ fun Home(engine: Engine, onSettings: () -> Unit, onOpen: (String) -> Unit) {
                 val o = JSONObject(engine.call("wsImport", text))
                 if (o.has("error")) throw IllegalStateException(o.getString("error").replaceFirstChar { it.uppercase() })
                 val d = Store.parse(o.getJSONObject("doc").toString())
-                val saved = d.copy(title = Store.unique(ctx, Store.safeName(name).ifEmpty { d.title }))
+                val saved = d.copy(title = Store.unique(ctx, Store.safeName(d.title.ifEmpty { name }).ifEmpty { Store.safeName(name) }))
+                Store.adopt(ctx, o.optJSONObject("modules"))
                 Store.save(ctx, saved)
                 val w = o.optJSONArray("warnings")
                 if (w != null && w.length() > 0) { message = "Opened, with notes:\n\n" + (0 until w.length()).joinToString("\n") { "• " + w.getString(it) }; afterMessage = saved.title; entries = Store.list(ctx) }
@@ -250,7 +252,7 @@ fun Home(engine: Engine, onSettings: () -> Unit, onOpen: (String) -> Unit) {
                                 DropdownMenu(m, { m = false }) {
                                     DropdownMenuItem({ Text("Rename") }, { m = false; rename = e.name })
                                     DropdownMenuItem({ Text("Duplicate") }, { m = false; val d = Store.load(ctx, e.name); Store.save(ctx, d.copy(title = Store.unique(ctx, e.name + " copy"))); entries = Store.list(ctx) })
-                                    DropdownMenuItem({ Text("Share file") }, { m = false; val f = Export.cacheFile(ctx, e.name + Store.EXT); f.writeText(Store.text(Store.load(ctx, e.name))); Export.share(ctx, f, "application/octet-stream") })
+                                    DropdownMenuItem({ Text("Share file") }, { m = false; val f = Export.cacheFile(ctx, e.name + Store.EXT); f.writeText(Store.text(Store.load(ctx, e.name), ctx)); Export.share(ctx, f, "application/octet-stream") })
                                     DropdownMenuItem({ Text("Delete") }, { m = false; remove = e.name })
                                 }
                             }
@@ -372,7 +374,7 @@ fun RegionRow(n: Int, r: Reg, src: String, res: Res?, selected: Boolean, colors:
 }
 
 @Composable
-fun Editor(engine: Engine, name: String, onBack: () -> Unit, onRenamed: (String) -> Unit) {
+fun Editor(engine: Engine, name: String, onBack: () -> Unit, onRenamed: (String) -> Unit, onOpen: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st = remember { EditorState(try { Store.load(ctx, name) } catch (e: Exception) { Doc(name) }) }
@@ -383,8 +385,10 @@ fun Editor(engine: Engine, name: String, onBack: () -> Unit, onRenamed: (String)
     var rename by remember { mutableStateOf(false) }
     var decimals by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var patch by remember { mutableStateOf<JSONObject?>(null) }
     val live = st.live()
     val dec = st.dec
+    patch?.let { p -> PatchView(st.title, p, onClose = { patch = null }) { m -> val found = Store.find(ctx, m); if (found == null) message = "The module \"$m\" is not among your worksheets." else { patch = null; st.commit(); Store.save(ctx, st.doc()); onOpen(found) } }; return }
 
     LaunchedEffect(live, dec) {
         delay(70)
@@ -398,7 +402,7 @@ fun Editor(engine: Engine, name: String, onBack: () -> Unit, onRenamed: (String)
     BackHandler { if (st.sel != null) { st.select(null); focus.clearFocus() } else leave() }
     LaunchedEffect(st.sel) { val i = st.regs.indexOfFirst { it.id == st.sel }; if (i >= 0) { delay(250); listState.animateScrollToItem(maxOf(0, i - 1)) } }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) try { ctx.contentResolver.openOutputStream(uri)?.use { it.write(Store.text(st.doc()).toByteArray()) }; message = "Saved." } catch (e: Exception) { message = "The file could not be written." }
+        if (uri != null) try { ctx.contentResolver.openOutputStream(uri)?.use { it.write(Store.text(st.doc(), ctx).toByteArray()) }; message = "Saved." } catch (e: Exception) { message = "The file could not be written." }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -412,10 +416,11 @@ fun Editor(engine: Engine, name: String, onBack: () -> Unit, onRenamed: (String)
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text("Rename") }, { menu = false; rename = true })
                     DropdownMenuItem({ Text("Decimals: " + st.dec) }, { menu = false; decimals = true })
+                    DropdownMenuItem({ Text("Patch view") }, { menu = false; st.commit(); Store.save(ctx, st.doc()); scope.launch { try { val p = engine.patch(st.regs, st.dec); if (p.has("error")) message = p.getString("error") else patch = p } catch (e: Exception) { message = e.message } } })
                     HorizontalDivider()
                     DropdownMenuItem({ Text("Share as PDF") }, { menu = false; st.commit(); try { Export.share(ctx, Export.pdf(ctx, st.title, st.regs, st.results), "application/pdf") } catch (e: Exception) { message = "The PDF could not be made: " + e.message } })
-                    DropdownMenuItem({ Text("Share as text") }, { menu = false; st.commit(); scope.launch { try { Export.shareText(ctx, st.title, engine.call("wsText", Store.calcJson(st.regs, st.dec, st.title))) } catch (e: Exception) { message = e.message } } })
-                    DropdownMenuItem({ Text("Share worksheet file") }, { menu = false; st.commit(); val f = Export.cacheFile(ctx, st.title + Store.EXT); f.writeText(Store.text(st.doc())); Export.share(ctx, f, "application/octet-stream") })
+                    DropdownMenuItem({ Text("Share as text") }, { menu = false; st.commit(); scope.launch { try { Export.shareText(ctx, st.title, engine.text(st.regs, st.dec, st.title)) } catch (e: Exception) { message = e.message } } })
+                    DropdownMenuItem({ Text("Share worksheet file") }, { menu = false; st.commit(); val f = Export.cacheFile(ctx, st.title + Store.EXT); f.writeText(Store.text(st.doc(), ctx)); Export.share(ctx, f, "application/octet-stream") })
                     DropdownMenuItem({ Text("Save a copy to…") }, { menu = false; st.commit(); saver.launch(st.title + Store.EXT) })
                 }
             })

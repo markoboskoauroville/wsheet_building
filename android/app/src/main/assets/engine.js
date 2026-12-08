@@ -164,8 +164,29 @@ function simpleStmt(s) {
   if (at >= 0) return { s: "asg", lhs: parseLhs(tk.slice(0, at)), rhs: parseAll(tk.slice(at + 1)) };
   return { s: "ex", e: parseAll(tk) };
 }
+/* modules: a worksheet used inside another one.
+     input p := 250 kPa                         in the module: a value the including sheet may replace
+     output N, σ                                 in the module: the names it gives back
+     include "Ring lining" (p := q, R := 4 m) -> N.1 := N, σ      in the master: run it with these inputs and take these outputs
+   Without the arrow every declared output comes in under its own name (every name of the module when it declares none). */
+function splitTop(tk) { const out = [[]]; let d = 0; tk.forEach((k) => { if (k.t === "op" && k.v.length === 1) { if ("([".includes(k.v)) d++; else if (")]".includes(k.v)) d--; } if (d === 0 && k.t === "op" && k.v === ",") out.push([]); else out[out.length - 1].push(k); }); return out.filter((a) => a.length); }
+function plainName(tk, what) { const L = parseLhs(tk); if (L.k !== "name") fail(what + " is a plain name"); return L.n; }
+function parseModuleLine(first) {
+  let m = /^\s*input\s+(?=[^\s:=])(.*)$/.exec(first);
+  if (m && /:=|≡|:/.test(m[1])) { const a = parseRegion(m[1]); if (a.k !== "def" || a.lhs.k !== "name") fail("after input comes a name and its value: input p := 250 kPa"); a.input = true; return a; }
+  m = /^\s*output\s+(?=[^\s:=])(.*)$/.exec(first);
+  if (m && !/:=|≡|=/.test(m[1])) return { k: "output", names: splitTop(tokens(m[1])).map((a) => plainName(a, "an output")) };
+  m = /^\s*include\s+["“”]([^"“”]+)["“”]\s*(.*)$/.exec(first);
+  if (!m) { if (/^\s*include\s+\S/.test(first)) fail("write the name of the module in quotes: include \"Ring lining\" (p := q)"); return null; }
+  let rest = m[2], outs = null; const ar = rest.search(/->|→/);
+  if (ar >= 0) { const o = rest.slice(ar).replace(/^(->|→)/, ""); rest = rest.slice(0, ar).trim(); outs = splitTop(tokens(o)).map((a) => { const at = topIndex(a, (v) => v === ":=" || v === ":" || v === "="); return at < 0 ? { to: plainName(a, "an output"), from: plainName(a, "an output") } : { to: plainName(a.slice(0, at), "an output"), from: plainName(a.slice(at + 1), "an output") }; }); if (!outs.length) fail("after the arrow come the names to take from the module"); }
+  let ins = [];
+  if (rest) { if (!/^\(.*\)$/.test(rest)) fail("the inputs go in brackets: include \"" + m[1] + "\" (p := q, R := 4 m)"); ins = splitTop(tokens(rest.slice(1, -1))).map((a) => { const at = topIndex(a, (v) => v === ":=" || v === ":" || v === "="); if (at < 0) fail("each input is a name and its value: p := q"); return { n: plainName(a.slice(0, at), "an input"), e: parseAll(a.slice(at + 1)) }; }); }
+  return { k: "include", module: m[1].trim(), ins, outs };
+}
 function parseRegion(src) {
   const lines = src.replace(/\r/g, "").split("\n"); const first = lines[0]; const rest = lines.slice(1).filter((l) => l.trim());
+  if (/^\s*(input|output|include)\s/.test(first)) { const a = parseModuleLine(first); if (a) { if (rest.length && a.k !== "def") fail("this line stands alone"); if (a.k === "def" && rest.length) { const b = parseRegion(first.replace(/^\s*input\s+/, "") + "\n" + lines.slice(1).join("\n")); b.input = true; return b; } return a; } }
   const tk = tokens(first);
   if (!tk.length) return { k: "empty" };
   const at = topIndex(tk, (v) => v === ":=" || v === "≡" || v === ":");
@@ -467,8 +488,28 @@ function eachCombo(sc, names, f) {
 function newGlobals() { const g = Scope(null); Object.entries(CONST).forEach(([k, v]) => g.v.set(k, v)); Object.entries(UNITS).forEach(([k, v]) => { if (k !== "sec") g.v.set(k, v); }); return g; }
 
 /* run one math region against the sheet's names; returns what the page shows */
-function runRegion(ast, g) {
+function userNames(g) { const base = newGlobals().v, out = []; g.v.forEach((v, k) => { if (!base.has(k) || base.get(k) !== v) out.push(k); }); return out; }
+function findModule(mods, name) { const want = name.trim().toLowerCase(); for (const k of Object.keys(mods || {})) if (k.trim().toLowerCase() === want) return { name: k, regions: mods[k] }; return null; }
+function runInclude(ast, g, ctx) {
+  const stack = ctx.stack || []; const mod = findModule(ctx.modules, ast.module);
+  if (!mod) fail("the module \"" + ast.module + "\" is not among your worksheets");
+  if (stack.some((s) => s.toLowerCase() === mod.name.toLowerCase()) || stack.length > 12) fail("the modules include each other in a circle");
+  const given = new Map(); ast.ins.forEach((p) => { if (given.has(p.n)) fail("the input " + p.n + " is given twice"); given.set(p.n, ev(p.e, g)); });
+  const regs = (mod.regions || []).slice().sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  const keep = steps; const sub = runSheet(regs, { modules: ctx.modules, given, stack: stack.concat([mod.name]) }); steps = keep;
+  const bad = sub.results.findIndex((r) => r && r.error); if (bad >= 0) fail("in the module \"" + mod.name + "\", line " + (bad + 1) + ": " + sub.results[bad].error);
+  const inputs = [], declared = []; sub.results.forEach((r) => { const a = r && r.ast; if (a && a.k === "def" && a.input) inputs.push(a.lhs.n); if (a && a.k === "output") a.names.forEach((n) => declared.push(n)); });
+  given.forEach((v, n) => { if (!inputs.includes(n)) fail("the module \"" + mod.name + "\" has no input called " + n + (inputs.length ? " (its inputs: " + inputs.join(", ") + ")" : "")); });
+  const take = ast.outs || (declared.length ? declared : userNames(sub.globals).filter((n) => !inputs.includes(n))).map((n) => ({ to: n, from: n }));
+  const outs = take.map((o) => { if (!sub.globals.v.has(o.from) || (ast.outs && declared.length && !declared.includes(o.from))) fail("the module \"" + mod.name + "\" gives no value called " + o.from + (declared.length ? " (its outputs: " + declared.join(", ") + ")" : "")); const v = sub.globals.v.get(o.from); g.v.set(o.to, v); return { n: o.to, from: o.from, value: v }; });
+  return { include: { module: mod.name, ins: ast.ins.map((p) => ({ n: p.n, value: given.get(p.n) })), outs, inputs, outputs: declared } };
+}
+function runRegion(ast, g, ctx) {
+  ctx = ctx || {};
   if (ast.k === "empty") return {};
+  if (ast.k === "include") return runInclude(ast, g, ctx);
+  if (ast.k === "output") return { outputs: ast.names.map((n) => { const v = g.v.has(n) ? g.v.get(n) : undefined; if (v === undefined) fail("the output " + n + " is not defined above this place"); return { n, value: v }; }) };
+  if (ast.k === "def" && ast.input && ctx.given && ctx.given.has(ast.lhs.n)) { g.v.set(ast.lhs.n, ctx.given.get(ast.lhs.n)); return { given: true }; }
   if (ast.k === "def") {
     const L = ast.lhs;
     if (L.k === "fn") { const snap = Scope(g.parent); snap.v = new Map(g.v); const f = { fn: 1, params: L.params, body: ast.rhs, scope: snap, name: L.n }; snap.v.set(L.n, f); g.v.set(L.n, f); return {}; }
@@ -485,10 +526,10 @@ function runRegion(ast, g) {
   return { value: v, unit, shown: true };
 }
 /* the whole sheet: regions in reading order; ≡ definitions are read first, as Mathcad does */
-function runSheet(regions) {
-  steps = 0; const g = newGlobals(); const res = regions.map(() => ({}));
+function runSheet(regions, ctx) {
+  ctx = ctx || {}; steps = 0; const g = newGlobals(); const res = regions.map(() => ({}));
   const parsed = regions.map((r, i) => { if (r.type !== "math") return null; try { return parseRegion(r.src); } catch (e) { res[i] = { error: e instanceof SheetError ? e.message : String(e) }; return null; } });
-  const run = (i) => { try { steps = 0; res[i] = Object.assign({ ast: parsed[i] }, runRegion(parsed[i], g)); } catch (e) { res[i] = { ast: parsed[i], error: e instanceof SheetError ? e.message : e instanceof RangeError ? "this calculation goes too deep (a function that calls itself without end?)" : String(e) }; } };
+  const run = (i) => { try { steps = 0; res[i] = Object.assign({ ast: parsed[i] }, runRegion(parsed[i], g, ctx)); } catch (e) { res[i] = { ast: parsed[i], error: e instanceof SheetError ? e.message : e instanceof RangeError ? "this calculation goes too deep (a function that calls itself without end?)" : String(e) }; } };
   parsed.forEach((a, i) => { if (a && a.k === "def" && a.global) run(i); });
   regions.forEach((r, i) => {
     const a = parsed[i]; if (a && !(a.k === "def" && a.global)) run(i);
@@ -537,8 +578,11 @@ function valueText(v, dec, unit, unitSrc) {
   const u = unitText(dim(v)); return numText(val(v), dec) + (u ? " " + u : "");
 }
 function resultText(res, src, dec) {
-  if (!res) return ""; if (res.error) return "ERROR: " + res.error; if (!res.shown) return "";
+  if (!res) return ""; if (res.error) return "ERROR: " + res.error;
   dec = dec === undefined ? 3 : dec; let unitSrc = null;
+  if (res.include) return res.include.outs.map((o) => o.n + " = " + valueText(o.value, dec)).join(", ");
+  if (res.outputs) return res.outputs.map((o) => o.n + " = " + valueText(o.value, dec)).join(", ");
+  if (!res.shown) return "";
   if (res.unit) { const first = String(src || "").split("\n")[0]; const k = first.lastIndexOf("="); unitSrc = k >= 0 ? first.slice(k + 1).trim() : null; }
   if (res.table) return res.table.map((row) => row.map((x) => valueText(x, dec, res.unit, null)).join("\t")).join(" | ") + (unitSrc ? " " + unitSrc : "");
   return valueText(res.value, dec, res.unit, unitSrc);
@@ -546,9 +590,9 @@ function resultText(res, src, dec) {
 /* a whole sheet in, plain results out: [{n, type, src, result}] in reading order */
 function calcSheet(doc) {
   const regs = (doc.regions || []).slice().sort((a, b) => a.y - b.y || a.x - b.x); const dec = doc.settings && doc.settings.decimals !== undefined ? doc.settings.decimals : doc.dec === undefined ? 3 : doc.dec;
-  const out = runSheet(regs).results;
+  const out = runSheet(regs, { modules: doc.modules || {} }).results;
   return regs.map((r, i) => { const o = { n: i + 1, type: r.type, x: r.x, y: r.y }; if (r.type === "plot") { o.traces = (r.traces || []).map((t, k) => ({ x: t.x, y: t.y, points: ((out[i].traces || [])[k] || { pts: [] }).pts.length, error: ((out[i].traces || [])[k] || {}).error })); } else { o.src = r.src; if (r.type === "math") o.result = resultText(out[i], r.src, dec); } return o; });
 }
-Object.assign(X, { resultText, valueText, calcSheet });
+Object.assign(X, { resultText, valueText, calcSheet, userNames, freeNames });
 Object.assign(X, { parseRegion, runSheet, runRegion, newGlobals, traceData, fmtNum, unitOf, tokens, parseAll, GREEK, SheetError, isQ, isM, isR, isF, isS, val, dim, rangeList, UNITS, BUILT, look });
 })(typeof module !== "undefined" && module.exports ? module.exports : (window.SheetEngine = {}));

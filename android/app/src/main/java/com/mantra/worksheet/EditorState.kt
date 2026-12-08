@@ -157,4 +157,5 @@ val PALETTE: List<Pair<String, List<Key>>> = listOf(
         "s", "min", "hr", "deg", "rad", "J", "kJ", "W", "kW", "Hz", "bar", "L").map { un(it) },
     "Program" to listOf(Key("new line ⏎", "\n  "), Key("←", " <- "), Key("for", "for i in 1..$CUR"), Key("while", "while "), Key("… if", " if "), Key("otherwise", " otherwise"),
         Key("return", "return "), Key("break"), Key("continue"), Key("indent", "  ")),
+    "Modules" to listOf(Key("include", "include \"$CUR\" ()"), Key("( inputs )", " ($CUR := )"), Key("→ outputs", " -> "), Key("input", "input "), Key("output", "output "), Key("\"", "\""), Key(":=", " := "), Key(",", ", ")),
 )
