@@ -80,10 +80,10 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "app-v$N.apk"
           cp "app-v$N.apk" worksheet.apk
           if gh release view "v$N" >/dev/null 2>&1; then
-            gh release upload "v$N" "app-v$N.apk" worksheet.apk --clobber
+            gh release upload "v$N" "app-v$N.apk" worksheet.apk android/manual/*.pdf --clobber
           else
             NOTES="v$N"
-            gh release create "v$N" "app-v$N.apk" worksheet.apk --target "$GITHUB_SHA" --latest --title "v$N" --notes "$NOTES"
+            gh release create "v$N" "app-v$N.apk" worksheet.apk android/manual/*.pdf --target "$GITHUB_SHA" --latest --title "v$N" --notes "$NOTES"
           fi
           # keep the two newest releases
           gh release list --limit 50 --json tagName --jq '.[].tagName' | tail -n +3 | while read t; do gh release delete "$t" --yes --cleanup-tag || true; done
