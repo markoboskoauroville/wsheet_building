@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -109,6 +110,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,20 +131,27 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val engine = Engine(this)
         setContent { App(engine) }
+        if (!debuggable()) AppUpdater.checkAtStart(this)
     }
+    private fun debuggable() = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    override fun onResume() { super.onResume(); if (!debuggable()) AppUpdater.resume(this) }
 }
 
 @Composable
 fun App(engine: Engine) {
     val ctx = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var theme by remember { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
+    var settings by remember { mutableStateOf(false) }
+    val dark = if (theme == "dark") true else if (theme == "light") false else isSystemInDarkTheme()
     val scheme = if (Build.VERSION.SDK_INT >= 31) { if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx) } else if (dark) darkColorScheme() else lightColorScheme()
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             var open by remember { mutableStateOf<String?>(null) }
             var session by remember { mutableIntStateOf(0) }
             val name = open
-            if (name == null) Home(engine) { open = it; session++ }
+            if (settings) Settings(theme, { theme = it; prefs.edit().putString("theme", it).apply() }) { settings = false }
+            else if (name == null) Home(engine, { settings = true }) { open = it; session++ }
             else key(session) { Editor(engine, name, onBack = { open = null }, onRenamed = { open = it }) }
         }
     }
@@ -166,7 +175,7 @@ private fun readPicked(ctx: Context, uri: Uri): Pair<String, String> {
 }
 
 @Composable
-fun Home(engine: Engine, onOpen: (String) -> Unit) {
+fun Home(engine: Engine, onSettings: () -> Unit, onOpen: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(Store.list(ctx)) }
@@ -176,7 +185,8 @@ fun Home(engine: Engine, onOpen: (String) -> Unit) {
     var afterMessage by remember { mutableStateOf<String?>(null) }
     var rename by remember { mutableStateOf<String?>(null) }
     var remove by remember { mutableStateOf<String?>(null) }
-    fun create(doc: Doc) { val d = doc.copy(title = Store.unique(ctx, doc.title)); Store.save(ctx, d); onOpen(d.title) }
+    val newDec = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).getInt("decimals", 3) }
+    fun create(doc: Doc) { val d = doc.copy(title = Store.unique(ctx, doc.title), dec = newDec); Store.save(ctx, d); onOpen(d.title) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             try {
@@ -198,6 +208,7 @@ fun Home(engine: Engine, onOpen: (String) -> Unit) {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text("Open a file…") }, { menu = false; picker.launch(arrayOf("*/*")) })
+                    DropdownMenuItem({ Text("Settings") }, { menu = false; onSettings() })
                     DropdownMenuItem({ Text("Examples") }, { menu = false; examples = true })
                 }
             })
@@ -255,6 +266,36 @@ fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, onOk: (Str
     var v by remember { mutableStateOf(initial) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = { OutlinedTextField(v, { v = it }, singleLine = true, label = { Text("Name") }) },
         confirmButton = { TextButton({ if (v.isNotBlank()) onOk(v) }) { Text("OK") } }, dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+const val RELEASES = "https://github.com/markoboskoauroville/wsheet_building/releases/latest"
+
+@Composable
+fun Settings(theme: String, onTheme: (String) -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var dec by remember { mutableFloatStateOf(prefs.getInt("decimals", 3).toFloat()) }
+    BackHandler { onBack() }
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }, title = { Text("Settings") }, actions = {
+            Text("v" + BuildConfig.VERSION_NAME, Modifier.clickable {
+                try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(RELEASES)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                catch (e: Exception) { android.widget.Toast.makeText(ctx, "No browser on this phone to open the page.", android.widget.Toast.LENGTH_LONG).show() }
+            }.padding(16.dp).semantics { contentDescription = "Version " + BuildConfig.VERSION_NAME }, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+        })
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            Text("Look", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("system" to "As the phone", "light" to "Light", "dark" to "Dark").forEach { (k, label) -> FilterChip(theme == k, { onTheme(k) }, { Text(label) }) }
+            }
+            Text("Decimals in a new worksheet: " + dec.toInt(), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 24.dp))
+            Slider(dec, { dec = it; prefs.edit().putInt("decimals", it.toInt()).apply() }, valueRange = 0f..10f, steps = 9)
+            Text("Every worksheet keeps its own number of decimals (the menu of the worksheet).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Worksheets are kept on this phone only. The app uses the internet for one thing: to ask at start whether a newer version exists.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
+        }
+        Text("© " + java.time.Year.now().value + " Mantra Productions", modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 24.dp),
+            textAlign = TextAlign.Center, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+    }
 }
 
 @Composable
