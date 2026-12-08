@@ -22,7 +22,7 @@ function bare(n) { return n.t === "par" ? bare(n.a) : n; }
 function list(a) { var o = []; a.forEach(function (x, i) { if (i) o.push(L(", ")); o.push(ex(bare(x))); }); return row(o); }
 function ex(n) {
   switch (n.t) {
-    case "num": return num(n.v, { dec: 15, et: 15 }, "n");
+    case "num": { var tx = String(n.v); return /^-?\d+(\.\d+)?$/.test(tx) ? L(tx.replace("-", "−"), "n") : num(n.v, { dec: 15, et: 15 }, "n"); } // shortest text that reads back as the same number: 38.9, not 38.899999999999999
     case "str": return L("\"" + n.v + "\"", "st");
     case "id": return name(n.n);
     case "par": return par(ex(n.a));
