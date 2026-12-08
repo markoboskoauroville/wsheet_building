@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
     private var start: String = BuildConfig.SITE_URL + "/sheet/"
     private var cleartext = false
     private var failed = false
+    private var wasFailed = false
     private lateinit var chip: android.widget.TextView
 
     private val pick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -90,6 +91,10 @@ class MainActivity : ComponentActivity() {
             }
             override fun onPageFinished(v: WebView, url: String) {
                 CookieManager.getInstance().flush()
+                if (url.startsWith("http")) {
+                    if (wasFailed) { wasFailed = false; v.clearHistory() }
+                    v.evaluateJavascript("(function(){if(window.__dlhook)return;window.__dlhook=1;var o=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download)window.__dl=this.download;return o.apply(this,arguments)}})()", null)
+                }
                 v.evaluateJavascript("(function(){var s=[].slice.call(document.scripts).map(function(x){return x.src}).filter(function(x){return /\\/sheet\\/ui\\.js/.test(x)})[0];var m=s&&s.match(/v=(\\d+)/);return m?m[1]:''})()") { r ->
                     val b = r?.trim('"') ?: ""
                     chip.text = "app v" + BuildConfig.VERSION_NAME + (if (b.isNotEmpty()) " · worksheet " + b else "")
@@ -105,8 +110,8 @@ class MainActivity : ComponentActivity() {
         web.setDownloadListener { url, _, cd, mime, _ ->
             val name = URLUtil.guessFileName(url, cd, mime)
             if (url.startsWith("blob:")) {
-                val js = "(function(){fetch('" + url + "').then(function(r){return r.blob()}).then(function(b){var f=new FileReader();" +
-                    "f.onloadend=function(){AndroidSaver.save(" + org.json.JSONObject.quote(name) + ",b.type||" + org.json.JSONObject.quote(mime ?: "application/octet-stream") +
+                val js = "(function(){var nm=window.__dl||" + org.json.JSONObject.quote(name) + ";window.__dl=null;fetch('" + url + "').then(function(r){return r.blob()}).then(function(b){var f=new FileReader();" +
+                    "f.onloadend=function(){AndroidSaver.save(nm,b.type||" + org.json.JSONObject.quote(mime ?: "application/octet-stream") +
                     ",f.result.split(',')[1])};f.readAsDataURL(b)})})()"
                 web.evaluateJavascript(js, null)
             } else {
@@ -139,14 +144,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showOffline(url: String) {
-        failed = true
+        failed = true; wasFailed = true
         val msg = if (online()) "The worksheet could not be reached right now. Please try again in a moment."
                   else "There is no internet connection. The worksheet needs the internet. Connect to Wi-Fi or mobile data and try again."
         val html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>" +
             "<body style='font-family:sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:40px 24px;text-align:center'>" +
             "<h2>Worksheet</h2><p style='font-size:18px;line-height:1.5'>$msg</p>" +
             "<p><a href='$start' style='display:inline-block;background:#e11d48;color:#fff;text-decoration:none;padding:14px 32px;border-radius:8px;font-size:18px'>Try again</a></p></body></html>"
-        web.loadDataWithBaseURL(start, html, "text/html", "utf-8", null)
+        web.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
     }
 
     override fun onResume() { super.onResume(); web.onResume(); AppUpdater.resume(this) }
