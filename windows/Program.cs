@@ -37,6 +37,8 @@ namespace WorksheetDesktop
         string smokeOut;
         string openPath;
         bool started;
+        static readonly string Dir = AppDomain.CurrentDomain.BaseDirectory;
+        static readonly bool Portable = File.Exists(Path.Combine(Dir, "portable"));
 
         public MainForm(string[] args)
         {
@@ -61,7 +63,7 @@ namespace WorksheetDesktop
         {
             try
             {
-                string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Worksheet", smokeOut == null ? "data" : "smoke");
+                string data = Portable ? Path.Combine(Dir, "data") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Worksheet", smokeOut == null ? "data" : "smoke");
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, data);
                 await web.EnsureCoreWebView2Async(env);
             }
@@ -74,7 +76,7 @@ namespace WorksheetDesktop
                 return;
             }
             CoreWebView2 core = web.CoreWebView2;
-            core.SetVirtualHostNameToFolderMapping(Host, Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web"), CoreWebView2HostResourceAccessKind.Allow);
+            core.SetVirtualHostNameToFolderMapping(Host, Path.Combine(Dir, "web"), CoreWebView2HostResourceAccessKind.Allow);
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
             core.NavigationStarting += (o, n) =>
@@ -88,7 +90,7 @@ namespace WorksheetDesktop
             core.DownloadStarting += OnDownload;
             core.NavigationCompleted += async (o, n) => { await Started(n.IsSuccess); };
             await core.AddScriptToExecuteOnDocumentCreatedAsync(
-                "window.WorksheetDesktop={version:" + Build.Version + "};document.addEventListener('DOMContentLoaded',function(){var n=document.querySelector('.webnote');if(n&&n.firstChild)n.firstChild.textContent='Worksheet for Windows, version " + Build.Version + ". The sheet on the page is kept on this computer. Use ';});");
+                "window.WorksheetDesktop={version:" + Build.Version + "};document.addEventListener('DOMContentLoaded',function(){var n=document.querySelector('.webnote');if(n&&n.firstChild)n.firstChild.textContent='Worksheet for Windows" + (Portable ? " (portable)" : "") + ", version " + Build.Version + ". The sheet on the page is kept on this computer. Use ';});");
             core.Navigate(Home);
         }
 
@@ -178,7 +180,8 @@ namespace WorksheetDesktop
                     if (!m.Success) return;
                     int latest = int.Parse(m.Groups[1].Value);
                     if (latest <= Build.Version || j.IndexOf(Build.Setup, StringComparison.Ordinal) < 0) return;
-                    if (MessageBox.Show(this, "Worksheet " + latest + " is available. You have version " + Build.Version + ".\n\nDo you want to update?", "Worksheet", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    if (MessageBox.Show(this, "Worksheet " + latest + " is available. You have version " + Build.Version + ".\n\nDo you want to update?" + (Portable ? "\n\nThe download page opens; unpack the new zip over this folder." : ""), "Worksheet", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    if (Portable) { Outside(Build.Site + "/#install"); return; }
                     byte[] setup = await http.GetByteArrayAsync("https://github.com/" + Build.Repo + "/releases/latest/download/" + Build.Setup);
                     string tmp = Path.Combine(Path.GetTempPath(), Build.Setup);
                     File.WriteAllBytes(tmp, setup);

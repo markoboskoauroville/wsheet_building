@@ -93,6 +93,29 @@ jobs:
           grep -q '42' "$RUNNER_TEMP/smoke.txt"
           grep -q 'play.*true' "$RUNNER_TEMP/smoke.txt"
 
+      - name: Portable
+        shell: powershell
+        run: |
+          $root = "$env:RUNNER_TEMP\portable test"
+          New-Item -ItemType Directory -Force "$root\Worksheet" | Out-Null
+          Copy-Item -Recurse -Force "windows\publish\*" "$root\Worksheet"
+          New-Item -ItemType File -Force "$root\Worksheet\portable" | Out-Null
+          New-Item -ItemType Directory -Force "windows\out" | Out-Null
+          Compress-Archive -Path "$root\Worksheet" -DestinationPath "windows\out\worksheet-windows-portable.zip" -Force
+          $local = "$env:LOCALAPPDATA\Worksheet"
+          if (Test-Path $local) { Remove-Item -Recurse -Force $local }
+          $un = "$env:RUNNER_TEMP\unpacked folder"
+          Expand-Archive -Path "windows\out\worksheet-windows-portable.zip" -DestinationPath $un -Force
+          $out = "$env:RUNNER_TEMP\portable.txt"
+          $q = Start-Process -FilePath "$un\Worksheet\Worksheet.exe" -ArgumentList "--smoke", "`"$out`"" -PassThru
+          $q.WaitForExit(90000) | Out-Null
+          Get-Content $out
+          if (-not (Select-String -Path $out -Pattern "42" -Quiet)) { Write-Error "no result"; exit 1 }
+          if (-not (Select-String -Path $out -Pattern "portable" -Quiet)) { Write-Error "not in portable mode"; exit 1 }
+          if (-not (Test-Path "$un\Worksheet\data")) { Write-Error "no data folder beside the program"; exit 1 }
+          if (Test-Path $local) { Write-Error "wrote outside its folder"; exit 1 }
+          Get-Item "windows\out\worksheet-windows-portable.zip" | Format-List Name, Length
+
       - name: Installer
         shell: powershell
         run: |
@@ -121,7 +144,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-setup
-          path: windows/out/worksheet-windows-setup.exe
+          path: |
+            windows/out/worksheet-windows-setup.exe
+            windows/out/worksheet-windows-portable.zip
           retention-days: 7
 
       - name: Release v${{ steps.v.outputs.n }}
@@ -132,4 +157,4 @@ jobs:
         run: |
           for i in $(seq 1 60); do gh release view "v$APP_N" >/dev/null 2>&1 && break; sleep 30; done
           gh release view "v$APP_N" >/dev/null
-          gh release upload "v$APP_N" windows/out/worksheet-windows-setup.exe --clobber
+          gh release upload "v$APP_N" windows/out/worksheet-windows-setup.exe windows/out/worksheet-windows-portable.zip --clobber
