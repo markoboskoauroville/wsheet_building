@@ -223,8 +223,8 @@ class MainActivity : ComponentActivity() {
             val type = if (mime.matches(Regex("[a-z]+/[a-z0-9.+-]+"))) mime else "application/octet-stream"
             val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
                 .putExtra(Intent.EXTRA_SUBJECT, title.ifEmpty { safe })
-                .setClipData(android.content.ClipData.newRawUri(safe, uri))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            send.clipData = android.content.ClipData.newRawUri(safe, uri)
             runOnUiThread { startActivity(Intent.createChooser(send, "Share " + safe)) }
         }.isSuccess
         if (!ok) runOnUiThread { Toast.makeText(this, "Could not share the file", Toast.LENGTH_LONG).show() }
