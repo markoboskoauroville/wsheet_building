@@ -110,6 +110,8 @@ jobs:
           cat "$RUNNER_TEMP/smoke-hr.txt"; echo
           grep -q '42' "$RUNNER_TEMP/smoke-hr.txt"
           grep -q 'Pokreni' "$RUNNER_TEMP/smoke-hr.txt"
+          if grep -q 'web\.[a-z]' "$RUNNER_TEMP/smoke.txt" "$RUNNER_TEMP/smoke-hr.txt"; then echo "::error::a key is shown in place of its words"; exit 1; fi
+          grep -q 'Listovi' "$RUNNER_TEMP/smoke-hr.txt"
           grep -q 'Worksheet za Windows' "$RUNNER_TEMP/smoke-hr.txt"
 
       - name: Portable
