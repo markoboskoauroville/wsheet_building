@@ -76,8 +76,19 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         val origin = Uri.parse(start).let { (it.scheme ?: "https") + "://" + (it.encodedAuthority ?: "") }
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            androidx.webkit.WebViewCompat.addWebMessageListener(web, "AndroidSaver", setOf(origin)) { _, msg, _, _, _ ->
-                msg.data?.let { d -> runCatching { val j = org.json.JSONObject(d); saveFile(j.getString("name"), j.getString("mime"), j.getString("b64")) } }
+            androidx.webkit.WebViewCompat.addWebMessageListener(web, "AndroidSaver", setOf(origin)) { _, msg, src, _, _ ->
+                val d = msg.data ?: return@addWebMessageListener
+                runCatching {
+                    val j = org.json.JSONObject(d)
+                    when (j.optString("op", "save")) {
+                        "print" -> runOnUiThread { printPage(j.optString("title", "Worksheet")) }
+                        "share" -> shareFile(j.getString("name"), j.getString("mime"), j.getString("b64"), j.optString("title", ""))
+                        else -> saveFile(j.getString("name"), j.getString("mime"), j.getString("b64"))
+                    }
+                }
+            }
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, BRIDGE_JS, setOf(origin))
             }
         }
         web.webViewClient = object : WebViewClient() {
@@ -98,6 +109,7 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(v: WebView, url: String) {
                 CookieManager.getInstance().flush()
                 if (url.startsWith("http")) {
+                    if (Uri.parse(url).host == host) v.evaluateJavascript(BRIDGE_JS, null)
                     if (wasFailed) { wasFailed = false; v.clearHistory() }
                     v.evaluateJavascript("(function(){if(window.__dlhook)return;window.__dlhook=1;var o=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download)window.__dl=this.download;return o.apply(this,arguments)}})()", null)
                 }
@@ -161,21 +173,71 @@ class MainActivity : ComponentActivity() {
         web.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null)
     }
 
-    override fun onResume() { super.onResume(); web.onResume(); if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) AppUpdater.resume(this) }
+    override fun onResume() { super.onResume(); web.onResume(); if (printing) { printing = false; web.postDelayed({ web.evaluateJavascript("window.dispatchEvent(new Event('afterprint'))", null) }, 2500) }; if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) AppUpdater.resume(this) }
     override fun onPause() { CookieManager.getInstance().flush(); web.onPause(); super.onPause() }
     override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); web.saveState(o) }
     override fun onDestroy() { root.removeAllViews(); web.destroy(); super.onDestroy() }
 
     private fun saveFile(name: String, mime: String, b64: String) {
-        val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "sheet.wsheet" }
+        val safe = safeName(name, "sheet.wsheet")
         val ok = runCatching {
             val v = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, if (safe.endsWith(".wsheet")) "application/octet-stream" else mime)
+                put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, mimeFor(safe, mime))
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             }
             val u = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
             contentResolver.openOutputStream(u)!!.use { it.write(Base64.decode(b64, Base64.DEFAULT)) }
         }.isSuccess
         runOnUiThread { Toast.makeText(this, if (ok) "Saved to Downloads: $safe" else "Could not save the file", Toast.LENGTH_LONG).show() }
+    }
+
+    private var printing = false
+
+    private fun mimeFor(name: String, mime: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "wsheet", "xmcd" -> "application/octet-stream"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "html" -> "text/html"; "csv" -> "text/csv"; "txt" -> "text/plain"; "png" -> "image/png"; "pdf" -> "application/pdf"
+        else -> mime
+    }
+
+    private fun printPage(title: String) {
+        val pm = getSystemService(android.print.PrintManager::class.java)
+        val name = title.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(60).ifEmpty { "Worksheet" }
+        printing = true
+        pm.print(name, web.createPrintDocumentAdapter(name), android.print.PrintAttributes.Builder().build())
+    }
+
+    private fun safeName(name: String, fallback: String): String {
+        val n = name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().trimStart('.').take(120)
+        return n.ifEmpty { fallback }
+    }
+
+    private fun shareFile(name: String, mime: String, b64: String, title: String) {
+        val safe = safeName(name, "worksheet.txt")
+        val ok = runCatching {
+            val dir = java.io.File(cacheDir, "share").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val f = java.io.File(dir, safe)
+            f.writeBytes(Base64.decode(b64, Base64.DEFAULT))
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.share", f)
+            val type = if (mime.matches(Regex("[a-z]+/[a-z0-9.+-]+"))) mime else "application/octet-stream"
+            val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_SUBJECT, title.ifEmpty { safe })
+                .setClipData(android.content.ClipData.newRawUri(safe, uri))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runOnUiThread { startActivity(Intent.createChooser(send, "Share " + safe)) }
+        }.isSuccess
+        if (!ok) runOnUiThread { Toast.makeText(this, "Could not share the file", Toast.LENGTH_LONG).show() }
+    }
+
+    companion object {
+        const val BRIDGE_JS = """(function(){if(window.__wsbridge||!window.AndroidSaver)return;window.__wsbridge=1;
+var P=function(o){AndroidSaver.postMessage(JSON.stringify(o))};
+window.print=function(){P({op:'print',title:document.title});};
+var rd=function(f){return new Promise(function(ok,no){var r=new FileReader();r.onload=function(){ok(String(r.result).split(',')[1]||'')};r.onerror=no;r.readAsDataURL(f)})};
+navigator.canShare=function(d){return !!(d&&d.files&&d.files.length)};
+navigator.share=function(d){if(!d||!d.files||!d.files.length)return Promise.reject(new DOMException('Nothing to share','TypeError'));var f=d.files[0];
+return rd(f).then(function(b){P({op:'share',name:f.name,mime:f.type||'application/octet-stream',b64:b,title:d.title||''})})};
+})();"""
     }
 }
