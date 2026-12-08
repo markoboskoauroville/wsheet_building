@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
             val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifEmpty { "sheet.wsheet" }
             val ok = runCatching {
                 val v = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, if (safe.endsWith(".wsheet")) "application/octet-stream" else mime)
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 }
                 val u = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
