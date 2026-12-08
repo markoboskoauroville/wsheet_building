@@ -43,7 +43,7 @@ jobs:
       - name: Build
         working-directory: android
         env:
-          SITE_URL: ${{ vars.SITE_URL }}
+          SITE_URL: ${{ secrets.SITE_URL }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
