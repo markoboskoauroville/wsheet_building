@@ -33,7 +33,7 @@ jobs:
         run: |
           test -n "$SITE" || { echo "::error::the repository variable SITE_URL is not set"; exit 1; }
           mkdir -p windows/web/app
-          for f in index.html engine.js render.js xmcd.js file.js pre.js examples.js ui.js look.js share.js api.js post.js modules.js demo.js web.css sheet.css; do
+          for f in index.html engine.js render.js xmcd.js file.js pre.js examples.js ui.js look.js share.js api.js post.js modules.js sheets.js demo.js web.css sheet.css; do
             curl -fsSL --retry 3 "$SITE/app/$f" -o "windows/web/app/$f"
           done
           curl -fsSL --retry 3 "$SITE/favicon.svg" -o windows/web/favicon.svg
