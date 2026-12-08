@@ -29,6 +29,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -80,16 +85,20 @@ fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onModule: (S
         Triple(shown, live, Offset(maxX + 24f, maxY + 32f))
     }
     val byId = remember(nodes) { nodes.associateBy { it.id } }
+    val wide = LocalConfiguration.current.screenWidthDp.toFloat()
+    var fit by remember { mutableStateOf(true) }
+    val k = if (fit) (wide / size.x).coerceIn(0.5f, 1f) else 1f          // the whole patch across the screen, as far as it stays readable
     Column(Modifier.fillMaxSize()) {
         TopAppBar(navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            title = { Column { Text("Patch", fontWeight = FontWeight.SemiBold); Text(title, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) } })
+            title = { Column { Text("Patch", fontWeight = FontWeight.SemiBold); Text(title, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+            actions = { if (wide / size.x < 1f) TextButton({ fit = !fit }) { Text(if (fit) "Larger" else "Fit") } })
         if (nodes.none { it.kind == "module" }) Text("This sheet includes no module yet. A line such as  include \"Ring lining\" (p := q) -> N  runs another worksheet with your values and brings its results here; each such line becomes a box.",
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = s.onSurfaceVariant)
         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
-            Box(Modifier.size(size.x.dp, size.y.dp)) {
+            Box(Modifier.size((size.x * k).dp, (size.y * k).dp)) {
                 val wire = s.primary; val faint = s.outline
-                Canvas(Modifier.size(size.x.dp, size.y.dp)) {
-                    val d = density
+                Canvas(Modifier.size((size.x * k).dp, (size.y * k).dp)) {
+                    val d = density * k
                     wires.forEach { w ->
                         val a = byId[w.a] ?: return@forEach; val b = byId[w.b] ?: return@forEach
                         val oi = a.outs.indexOfFirst { it.first == w.o }.coerceAtLeast(0)
@@ -104,19 +113,19 @@ fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onModule: (S
                 }
                 nodes.forEach { n ->
                     val module = n.kind == "module"
-                    Surface(Modifier.offset(n.x.dp, n.y.dp).size(W.dp, n.h.dp).semantics { contentDescription = "Box " + n.title }.let { if (module) it.clickable { onModule(n.title) } else it },
+                    Surface(Modifier.offset((n.x * k).dp, (n.y * k).dp).size((W * k).dp, (n.h * k).dp).semantics { contentDescription = "Box " + n.title }.let { if (module) it.clickable { onModule(n.title) } else it },
                         shape = RoundedCornerShape(12.dp), tonalElevation = if (module) 3.dp else 0.dp,
                         color = if (module) s.primaryContainer else if (n.kind == "show") s.tertiaryContainer.copy(alpha = 0.55f) else s.surfaceVariant,
                         border = BorderStroke(if (n.err != null) 2.dp else 1.dp, if (n.err != null) s.error else if (module) s.primary else s.outlineVariant)) {
                         Column {
-                            Row(Modifier.fillMaxWidth().height(HEAD.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(n.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (module) s.onPrimaryContainer else s.onSurface)
-                                Text(if (module) "module" else if (n.kind == "show") "shown" else "data", fontSize = 10.sp, color = s.onSurfaceVariant)
+                            Row(Modifier.fillMaxWidth().height((HEAD * k).dp).padding(horizontal = (10 * k).dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(n.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = (14 * k).sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (module) s.onPrimaryContainer else s.onSurface)
+                                Text(if (module) "module" else if (n.kind == "show") "shown" else "data", fontSize = (10 * k).sp, color = s.onSurfaceVariant)
                             }
-                            n.ins.forEach { (name, set) -> Row(Modifier.fillMaxWidth().height(ROW.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("▸ " + pretty(name) + if (set) "" else "  (its own value)", fontSize = 12.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (set) s.onSurface else s.onSurfaceVariant) } }
-                            n.outs.forEach { (name, v) -> Row(Modifier.fillMaxWidth().height(ROW.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(pretty(name) + (if (v.isNotEmpty()) " = $v" else "") + " ▸", Modifier.fillMaxWidth(), fontSize = 12.sp, fontFamily = FontFamily.Serif, fontWeight = if (v.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
+                            n.ins.forEach { (name, set) -> Row(Modifier.fillMaxWidth().height((ROW * k).dp).padding(horizontal = (10 * k).dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("▸ " + pretty(name) + if (set) "" else "  (its own value)", fontSize = (12 * k).sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (set) s.onSurface else s.onSurfaceVariant) } }
+                            n.outs.forEach { (name, v) -> Row(Modifier.fillMaxWidth().height((ROW * k).dp).padding(horizontal = (10 * k).dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(pretty(name) + (if (v.isNotEmpty()) " = $v" else "") + " ▸", Modifier.fillMaxWidth(), fontSize = (12 * k).sp, fontFamily = FontFamily.Serif, fontWeight = if (v.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End) } }
                         }
                     }

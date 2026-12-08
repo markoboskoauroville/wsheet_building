@@ -90,6 +90,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -130,7 +131,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val engine = Engine(this)
+        val engine = Engine.get(this)
         setContent { App(engine) }
         if (!debuggable()) AppUpdater.checkAtStart(this)
         if (savedInstanceState == null) incoming(intent)
@@ -148,19 +149,19 @@ fun App(engine: Engine) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var theme by remember { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
-    var settings by remember { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     val dark = if (theme == "dark") true else if (theme == "light") false else isSystemInDarkTheme()
     val scheme = if (Build.VERSION.SDK_INT >= 31) { if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx) } else if (dark) darkColorScheme() else lightColorScheme()
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            var open by remember { mutableStateOf<String?>(null) }
-            var session by remember { mutableIntStateOf(0) }
-            var trail by remember { mutableStateOf(listOf<String>()) }          // the sheets a module was opened from
-            if (Incoming.uri.value != null && (open != null || settings)) { open = null; settings = false; trail = emptyList() }
+            var open by rememberSaveable { mutableStateOf<String?>(null) }
+            var session by rememberSaveable { mutableIntStateOf(0) }
+            var trail by rememberSaveable { mutableStateOf<List<String>>(ArrayList()) }          // the sheets a module was opened from
+            if (Incoming.uri.value != null && (open != null || settings)) { open = null; settings = false; trail = ArrayList() }
             val name = open
             if (settings) Settings(theme, { theme = it; prefs.edit().putString("theme", it).apply() }) { settings = false }
             else if (name == null) Home(engine, { settings = true }) { open = it; session++ }
-            else key(session) { Editor(engine, name, onBack = { open = trail.lastOrNull(); trail = trail.dropLast(1); session++ }, onRenamed = { open = it }, onOpen = { trail = trail + name; open = it; session++ }) }
+            else key(session) { Editor(engine, name, onBack = { open = trail.lastOrNull(); trail = ArrayList(trail.dropLast(1)); session++ }, onRenamed = { open = it }, onOpen = { trail = ArrayList(trail + name); open = it; session++ }) }
         }
     }
 }

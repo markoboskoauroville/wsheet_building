@@ -9,7 +9,11 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-class Engine(private val ctx: Context) {
+class Engine private constructor(private val ctx: Context) {
+    companion object {
+        @Volatile private var one: Engine? = null
+        fun get(c: Context): Engine = one ?: synchronized(this) { one ?: Engine(c.applicationContext).also { one = it } }
+    }
     private val exec = Executors.newSingleThreadExecutor()
     private val dispatcher = exec.asCoroutineDispatcher()
     private var sandbox: JavaScriptSandbox? = null
