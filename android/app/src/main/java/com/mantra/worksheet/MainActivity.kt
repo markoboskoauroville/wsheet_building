@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
     private var start: String = BuildConfig.SITE_URL + "/sheet/"
     private var cleartext = false
     private var failed = false
+    private lateinit var chip: android.widget.TextView
 
     private val pick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         chooser?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
@@ -48,8 +49,14 @@ class MainActivity : ComponentActivity() {
             WebView.setWebContentsDebuggingEnabled(true)
         }
         root = FrameLayout(this)
+        root.setBackgroundColor(0xFF0D1117.toInt())
         web = WebView(this)
         root.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        chip = android.widget.TextView(this).apply {
+            textSize = 9f; setTextColor(0x99FFFFFF.toInt()); setBackgroundColor(0x66000000)
+            setPadding(10, 2, 10, 2); text = "app v" + BuildConfig.VERSION_NAME; isClickable = false
+        }
+        root.addView(chip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM or android.view.Gravity.START))
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, ins ->
             val b = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
@@ -81,7 +88,13 @@ class MainActivity : ComponentActivity() {
             override fun onReceivedHttpError(v: WebView, r: WebResourceRequest, e: WebResourceResponse) {
                 if (r.isForMainFrame && e.statusCode >= 500) showOffline(r.url.toString())
             }
-            override fun onPageFinished(v: WebView, url: String) { CookieManager.getInstance().flush() }
+            override fun onPageFinished(v: WebView, url: String) {
+                CookieManager.getInstance().flush()
+                v.evaluateJavascript("(function(){var s=[].slice.call(document.scripts).map(function(x){return x.src}).filter(function(x){return /\\/sheet\\/ui\\.js/.test(x)})[0];var m=s&&s.match(/v=(\\d+)/);return m?m[1]:''})()") { r ->
+                    val b = r?.trim('"') ?: ""
+                    chip.text = "app v" + BuildConfig.VERSION_NAME + (if (b.isNotEmpty()) " · worksheet " + b else "")
+                }
+            }
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(w: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
