@@ -32,7 +32,7 @@ namespace WorksheetDesktop
     class MainForm : Form
     {
         const string Host = "worksheet.app";
-        const string Home = "https://" + Host + "/app/index.html";
+        string lang;
         readonly WebView2 web = new WebView2();
         string smokeOut;
         string openPath;
@@ -45,6 +45,7 @@ namespace WorksheetDesktop
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--smoke" && i + 1 < args.Length) { smokeOut = args[i + 1]; i++; }
+                else if (args[i] == "--lang" && i + 1 < args.Length) { lang = args[i + 1]; i++; }
                 else if (!args[i].StartsWith("--") && File.Exists(args[i])) openPath = args[i];
             }
             Text = "Worksheet";
@@ -89,9 +90,10 @@ namespace WorksheetDesktop
             core.NewWindowRequested += (o, n) => { n.Handled = true; Outside(n.Uri ?? ""); };
             core.DownloadStarting += OnDownload;
             core.NavigationCompleted += async (o, n) => { await Started(n.IsSuccess); };
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(
-                "window.WorksheetDesktop={version:" + Build.Version + "};document.addEventListener('DOMContentLoaded',function(){var n=document.querySelector('.webnote');if(n&&n.firstChild)n.firstChild.textContent='Worksheet for Windows" + (Portable ? " (portable)" : "") + ", version " + Build.Version + ". The sheet on the page is kept on this computer. Use ';});");
-            core.Navigate(Home);
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.WorksheetDesktop={version:" + Build.Version + ",portable:" + (Portable ? "true" : "false") + "};");
+            if (lang == null) lang = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+            bool hr = lang == "hr" && File.Exists(Path.Combine(Dir, "web", "app", "hr", "index.html"));
+            core.Navigate("https://" + Host + (hr ? "/app/hr/index.html" : "/app/index.html"));
         }
 
         void Outside(string uri)
@@ -132,7 +134,7 @@ namespace WorksheetDesktop
                 try
                 {
                     await Task.Delay(2500);
-                    r = ok ? await web.CoreWebView2.ExecuteScriptAsync("(function(){try{Worksheet.clear();Worksheet.add('x := 6*7');Worksheet.add('x =');return JSON.stringify({desktop:window.WorksheetDesktop,results:SheetPage.results.map(function(r){return r&&(r.error||r.shown)}),text:document.querySelector('#paper').innerText,play:!!document.querySelector('#playbtn'),note:document.querySelector('.webnote').textContent});}catch(e){return 'ERROR '+e.message}})()") : "NAVIGATION FAILED";
+                    r = ok ? await web.CoreWebView2.ExecuteScriptAsync("(function(){try{Worksheet.clear();Worksheet.add('x := 6*7');Worksheet.add('x =');return JSON.stringify({desktop:window.WorksheetDesktop,lang:document.documentElement.lang,buttons:[].slice.call(document.querySelectorAll('#sbar button')).slice(0,8).map(function(b){return b.textContent}),results:SheetPage.results.map(function(r){return r&&(r.error||r.shown)}),text:document.querySelector('#paper').innerText,play:!!document.querySelector('#playbtn'),note:document.querySelector('#webnote').textContent});}catch(e){return 'ERROR '+e.message}})()") : "NAVIGATION FAILED";
                 }
                 catch (Exception ex) { r = "ERROR " + ex.Message; }
                 File.WriteAllText(smokeOut, r, Encoding.UTF8);
