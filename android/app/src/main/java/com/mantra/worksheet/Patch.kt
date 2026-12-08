@@ -10,7 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -56,6 +56,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -76,14 +78,14 @@ private class PNode(val id: Int, val title: String, val line: Int, val ins: List
 }
 private fun rows(n: Int) = (n + COLS - 1) / COLS
 private class Jack(val node: PNode, val out: Boolean, val name: String, val x: Float, val y: Float)
-private class Cable(val a: Int, val o: String, val b: Int, val i: String)
+private class Cable(val a: Int, val o: String, val b: Int, val i: String) { var x = 0f }      // x: where it runs down, between the sockets
 private class Laid(val nodes: List<PNode>, val cables: List<Cable>, val data: Int, val height: Float, val backHeight: Float)
 private const val HEAD = 42f
 private const val ROW = 26f
 private const val PAD = 10f
 private const val GAP = 16f
 private const val COLS = 3
-private const val CELL = 84f
+private const val CELL = 94f
 private const val SEP = 10f
 private const val SIDE = 12f
 
@@ -128,6 +130,20 @@ fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onWire: (lin
         }
         l
     }
+    remember(laid, jacks) {
+        val busy = HashMap<Int, ArrayList<Float>>()
+        laid.cables.forEach { w ->
+            val a = jacks.firstOrNull { it.out && it.node.id == w.a && it.name == w.o }; val b = jacks.firstOrNull { !it.out && it.node.id == w.b && it.name == w.i }
+            if (a == null || b == null) return@forEach
+            val ch = (0..COLS).minByOrNull { k -> val cx = SIDE + 8f + k * cw; kotlin.math.abs(a.x - cx) + kotlin.math.abs(b.x - cx) + (if (k == 0 || k == COLS) 1f else 0f) } ?: 1
+            val lanes = busy.getOrPut(ch) { ArrayList() }
+            var l = lanes.indexOfFirst { it < a.y - 4f }; if (l < 0) { l = lanes.size; lanes.add(0f) }; lanes[l] = b.y
+            val off = ((l + 1) / 2) * 7f * (if (l % 2 == 1) 1f else -1f)
+            w.x = SIDE + 8f + ch * cw + (if (ch == 0) kotlin.math.abs(off) + 2f else if (ch == COLS) -kotlin.math.abs(off) - 2f else off)
+        }
+        0
+    }
+    val haptic = LocalHapticFeedback.current
     val palette = listOf(Color(0xFFE0A257), Color(0xFF8FB8A8), Color(0xFFC98A6B), Color(0xFFB9A3D0), Color(0xFFD6C27A), Color(0xFF7FA6C9))
     fun colour(n: PNode) = palette[laid.nodes.indexOf(n).coerceAtLeast(0) % palette.size]
     var back by rememberSaveable { mutableStateOf(false) }
@@ -204,6 +220,19 @@ fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onWire: (lin
                                 }
                             }
                         }
+                        Canvas(Modifier.fillMaxWidth().height((laid.backHeight + 24f).dp)) {
+                            val d = this.density
+                            laid.cables.forEach { w ->
+                                val a = jacks.firstOrNull { it.out && it.node.id == w.a && it.name == w.o }; val b = jacks.firstOrNull { !it.out && it.node.id == w.b && it.name == w.i }
+                                if (a != null && b != null && !(drag === b)) {
+                                    val c = colour(a.node); val x1 = a.x * d; val y1 = a.y * d; val x2 = b.x * d; val y2 = b.y * d; val cx = w.x * d; val r = 34f * d
+                                    val p = Path().apply { moveTo(x1, y1)
+                                        if (y2 - y1 > 2 * r) { quadraticBezierTo(cx, y1, cx, y1 + r); lineTo(cx, y2 - r); quadraticBezierTo(cx, y2, x2, y2) } else cubicTo(cx, y1, cx, y2, x2, y2) }
+                                    drawPath(p, Color.Black.copy(alpha = 0.3f), style = Stroke(width = 7f * d, cap = StrokeCap.Round))
+                                    drawPath(p, c.copy(alpha = 0.9f), style = Stroke(width = 4f * d, cap = StrokeCap.Round))
+                                }
+                            }
+                        }
                         jacks.forEach { j ->
                             val c = colour(j.node); val on = sel === j || drag === j
                             val set = fed(j); val src = if (j.out) j.node.outs.firstOrNull { it.first == j.name }?.second ?: "" else j.node.from[j.name]?.split(", ")?.joinToString(", ") { pretty(it) }?.let { "← $it" } ?: if (set) "set in the sheet" else "its own value"
@@ -211,8 +240,8 @@ fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onWire: (lin
                                 .semantics { contentDescription = (if (j.out) "Output " else "Input ") + j.name + " of " + j.node.title }
                                 .clickable { tap(j) }
                                 .pointerInput(j) {
-                                    detectDragGestures(
-                                        onDragStart = { at -> sel = null; note = null; drag = j; pos = Offset(j.x - cw / 2 + at.x / density, j.y - 24f + at.y / density) },
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { at -> haptic.performHapticFeedback(HapticFeedbackType.LongPress); sel = null; note = null; drag = j; pos = Offset(j.x - cw / 2 + at.x / density, j.y - 24f + at.y / density) },
                                         onDrag = { ch, amt -> ch.consume(); pos += amt / density
                                             val vy = pos.y * density - scroll.value                      // the finger, from the top of what is seen
                                             val step = if (vy > viewH - 170f * density) 22f else if (vy < 60f * density && scroll.value > 0) -22f else 0f
@@ -226,25 +255,19 @@ fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onWire: (lin
                                 Box(Modifier.align(Alignment.TopCenter).padding(top = 4.dp).size(40.dp).background(if (j.out) c else s.surface, CircleShape).border(if (on) 4.dp else 3.dp, if (on) s.primary else if (j.out) c else if (set) s.onSurface else s.outline, CircleShape), contentAlignment = Alignment.Center) {
                                     Box(Modifier.size(14.dp).background(if (j.out) s.surface else if (set) s.onSurface else Color.Transparent, CircleShape)) }
                                 Column(Modifier.align(Alignment.TopCenter).padding(top = 46.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text((if (j.out) "" else "") + pretty(j.name), fontSize = 13.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                                    Text(src, fontSize = 10.sp, color = s.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
+                                    Text((if (j.out) "" else "") + pretty(j.name), fontSize = 13.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                                    Text(src, fontSize = 11.sp, lineHeight = 15.sp, color = s.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) }
                             }
                         }
-                        Canvas(Modifier.fillMaxWidth().height((laid.backHeight + 24f).dp)) {
+                        if (drag != null) Canvas(Modifier.fillMaxWidth().height((laid.backHeight + 24f).dp)) {
                             val d = this.density
-                            fun cable(x1: Float, y1: Float, x2: Float, y2: Float, c: Color) {
-                                val sag = (kotlin.math.abs(y2 - y1) * 0.35f).coerceIn(40f, 160f) * d
-                                val p = Path().apply { moveTo(x1 * d, y1 * d); cubicTo(x1 * d, y1 * d + sag, x2 * d, y2 * d - sag, x2 * d, y2 * d) }
-                                drawPath(p, Color.Black.copy(alpha = 0.35f), style = Stroke(width = 9f * d, cap = StrokeCap.Round))
-                                drawPath(p, c.copy(alpha = 0.92f), style = Stroke(width = 5.5f * d, cap = StrokeCap.Round))
-                                drawCircle(c, 8f * d, Offset(x1 * d, y1 * d)); drawCircle(c, 8f * d, Offset(x2 * d, y2 * d))
-                            }
-                            laid.cables.forEach { w ->
-                                val a = jacks.firstOrNull { it.out && it.node.id == w.a && it.name == w.o }; val b = jacks.firstOrNull { !it.out && it.node.id == w.b && it.name == w.i }
-                                if (a != null && b != null && !(drag === b)) cable(a.x, a.y, b.x, b.y, colour(a.node))
-                            }
                             drag?.let { f -> val held = if (!f.out) laid.cables.firstOrNull { it.b == f.node.id && it.i == f.name }?.let { w -> jacks.firstOrNull { it.out && it.node.id == w.a && it.name == w.o } } else null
-                                val o = held ?: f; cable(o.x, o.y, pos.x, pos.y, if (o.out) colour(o.node) else s.primary) }
+                                val o = held ?: f; val c = if (o.out) colour(o.node) else s.primary
+                                val sag = (kotlin.math.abs(pos.y - o.y) * 0.35f).coerceIn(30f, 140f) * d
+                                val p = Path().apply { moveTo(o.x * d, o.y * d); cubicTo(o.x * d, o.y * d + sag, pos.x * d, pos.y * d - sag, pos.x * d, pos.y * d) }
+                                drawPath(p, Color.Black.copy(alpha = 0.35f), style = Stroke(width = 10f * d, cap = StrokeCap.Round))
+                                drawPath(p, c, style = Stroke(width = 6f * d, cap = StrokeCap.Round))
+                                drawCircle(c, 16f * d, Offset(pos.x * d, pos.y * d)) }
                         }
                     }
                 }
@@ -253,7 +276,7 @@ fun PatchView(title: String, json: JSONObject, onClose: () -> Unit, onWire: (lin
                     Row(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(note ?: when {
                             drag != null -> "Let go on " + (if (drag!!.out) "an input" else "an output") + ". Let go elsewhere to pull the cable out."
-                            f == null -> "Drag from an output to an input, or tap one and then the other."
+                            f == null -> "Hold a socket and drag the cable to another, or tap one and then the other."
                             f.out -> pretty(f.name) + " of " + f.node.title + ": now tap the input it should feed."
                             else -> pretty(f.name) + " of " + f.node.title + ": now tap the output that should feed it." },
                             Modifier.weight(1f), fontSize = 13.sp, color = if (note != null) s.error else s.onSurface)
