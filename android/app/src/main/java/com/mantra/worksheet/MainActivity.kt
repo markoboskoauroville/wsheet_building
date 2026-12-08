@@ -125,6 +125,7 @@ import java.io.ByteArrayInputStream
 import java.text.DateFormat
 import java.util.Date
 import java.util.zip.GZIPInputStream
+import java.io.File
 import java.util.zip.InflaterInputStream
 
 class MainActivity : ComponentActivity() {
@@ -134,15 +135,33 @@ class MainActivity : ComponentActivity() {
         val engine = Engine.get(this)
         setContent { App(engine) }
         if (!debuggable()) AppUpdater.checkAtStart(this)
-        if (savedInstanceState == null) incoming(intent)
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); incoming(intent) }
-    private fun incoming(i: Intent?) { if (i?.action == Intent.ACTION_VIEW && i.data != null) Incoming.uri.value = i.data }
+    override fun onResume() { super.onResume(); Incoming.take(this) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); Incoming.take(this) }
     private fun debuggable() = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
     override fun onResume() { super.onResume(); if (!debuggable()) AppUpdater.resume(this) }
 }
 
-object Incoming { val uri = mutableStateOf<Uri?>(null) }
+object Incoming {
+    class Item(val name: String, val text: String, val error: Boolean)
+    val item = mutableStateOf<Item?>(null)
+    private fun file(c: Context) = File(c.cacheDir, "incoming.json")
+    fun put(c: Context, name: String, text: String, error: Boolean) { file(c).writeText(JSONObject().put("name", name).put("text", text).put("error", error).toString()) }
+    fun take(c: Context) { val f = file(c); if (!f.exists()) return
+        try { val o = JSONObject(f.readText()); item.value = Item(o.optString("name"), o.optString("text"), o.optBoolean("error")) } catch (_: Exception) {}
+        f.delete() }
+}
+
+class OpenActivity : android.app.Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val u = intent?.data
+        if (u != null) try { val (name, text) = readPicked(this, u); Incoming.put(this, name, text, false) }
+            catch (e: Exception) { Incoming.put(this, "", e.message ?: "The file could not be opened.", true) }
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finish()
+    }
+}
 
 @Composable
 fun App(engine: Engine) {
@@ -158,7 +177,7 @@ fun App(engine: Engine) {
             var session by rememberSaveable { mutableIntStateOf(0) }
             var trail by rememberSaveable { mutableStateOf<List<String>>(ArrayList()) }
             var toPatch by rememberSaveable { mutableStateOf(false) }             // coming back from a module that was opened from the patch          // the sheets a module was opened from
-            if (Incoming.uri.value != null && (open != null || settings)) { open = null; settings = false; trail = ArrayList() }
+            if (Incoming.item.value != null && (open != null || settings)) { open = null; settings = false; trail = ArrayList() }
             val name = open
             if (settings) Settings(theme, { theme = it; prefs.edit().putString("theme", it).apply() }) { settings = false }
             else if (name == null) Home(engine, { settings = true }) { open = it; session++ }
@@ -167,7 +186,7 @@ fun App(engine: Engine) {
     }
 }
 
-private fun readPicked(ctx: Context, uri: Uri): Pair<String, String> {
+internal fun readPicked(ctx: Context, uri: Uri): Pair<String, String> {
     var name = "Worksheet"
     ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name }
     var b = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("the file could not be read")
@@ -197,10 +216,11 @@ fun Home(engine: Engine, onSettings: () -> Unit, onOpen: (String) -> Unit) {
     var remove by remember { mutableStateOf<String?>(null) }
     val newDec = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).getInt("decimals", 3) }
     fun create(doc: Doc) { val d = doc.copy(title = Store.unique(ctx, doc.title), dec = newDec); Store.save(ctx, d); onOpen(d.title) }
-    fun load(uri: Uri) {
+    fun load(uri: Uri?, given: Incoming.Item? = null) {
         scope.launch {
             try {
-                val (name, text) = withContext(Dispatchers.IO) { readPicked(ctx, uri) }
+                if (given != null && given.error) throw IllegalStateException(given.text)
+                val (name, text) = if (given != null) given.name to given.text else withContext(Dispatchers.IO) { readPicked(ctx, uri!!) }
                 val o = JSONObject(engine.call("wsImport", text))
                 if (o.has("error")) throw IllegalStateException(o.getString("error").replaceFirstChar { it.uppercase() })
                 val d = Store.parse(o.getJSONObject("doc").toString())
@@ -214,8 +234,8 @@ fun Home(engine: Engine, onSettings: () -> Unit, onOpen: (String) -> Unit) {
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) load(uri) }
-    val asked = Incoming.uri.value
-    LaunchedEffect(asked) { if (asked != null) { Incoming.uri.value = null; load(asked) } }
+    val asked = Incoming.item.value
+    LaunchedEffect(asked) { if (asked != null) { Incoming.item.value = null; load(null, asked) } }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(title = { Text("Worksheet", fontWeight = FontWeight.SemiBold) }, actions = {
